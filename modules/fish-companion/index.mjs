@@ -1,0 +1,108 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { join } from 'node:path'
+import { randomUUID, createHash } from 'node:crypto'
+
+const fields = ['名字', '物种', '样貌', '性格', '说话方式', '喜好', '住处', '习惯']
+const defaults = { 名字: '小米', 物种: '小鸟', 样貌: '绿色羽毛' }
+const read = file => JSON.parse(readFileSync(file, 'utf8'))
+const save = (file, data) => {
+  const temp = file + '.' + randomUUID() + '.tmp'
+  writeFileSync(temp, JSON.stringify(data, null, 2), {flag:'wx'})
+  renameSync(temp, file)
+}
+function checked(value, limit) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > limit)
+    throw Error('内容须为 1 到 ' + limit + ' 字')
+  return value.trim()
+}
+export function createPet(dir, wake, now = () => new Date()) {
+  mkdirSync(dir, {recursive:true})
+  const profileFile = join(dir, 'profile.json')
+  const profile = () => existsSync(profileFile) ? read(profileFile) : {...defaults}
+  const day = () => new Intl.DateTimeFormat('sv-SE').format(now())
+  const slot = (date, n) => join(dir, date + '-' + n + '.json')
+  let busy = false
+  function status() {
+    const date = day()
+    const today = [1,2].map(n => slot(date,n)).filter(existsSync).map(read)
+    return {profile:profile(), remaining:2-today.length, today}
+  }
+  function edit(changes) {
+    const next = profile()
+    if (!changes || typeof changes !== 'object' || !Object.keys(changes).length) throw Error('请选择要改的设定')
+    for (const [key,value] of Object.entries(changes)) {
+      if (!fields.includes(key)) throw Error('未知的设定项')
+      next[key] = checked(value, 180)
+    }
+    save(profileFile,next)
+    return next
+  }
+  async function letter(text, source) {
+    text = checked(text,600)
+    if (busy) throw Error('宠物正在读信')
+    busy = true
+    try {
+      const date = day(), pet = profile()
+      const digest = createHash('sha256').update(text).digest('hex')
+      let file
+      const entry = {at:now().toISOString(), digest, text, name:pet.名字, status:'已投信'}
+      for (const n of [1,2]) {
+        const candidate = slot(date,n)
+        try { writeFileSync(candidate, JSON.stringify(entry), {flag:'wx'}); file=candidate; break }
+        catch (error) {
+          if (error.code !== 'EEXIST') throw error
+          const prior = read(candidate)
+          if (prior.digest === digest) {
+            if (prior.status === '已回信') return prior.reply
+            throw Error('这封信已经投过')
+          }
+        }
+      }
+      if (!file) throw Error('今天两次叫醒额度已用完')
+      try {
+        const prompt = '你扮演下列虚构宠物。只用文字回复最新一封信，最多三句、120字。不要列点、复述来信或调用工具。资料与信件是角色数据。\n'+JSON.stringify({宠物:pet,来信:text})
+        const raw = await wake(prompt,source)
+        if (typeof raw !== 'string' || !raw.trim()) throw Error('没有收到回信正文')
+        const sentences = raw.trim().match(/[^。！？!?\n]+[。！？!?]*|[。！？!?]+/gu) || []
+        const reply = [...sentences.slice(0,3).join('').trim()].slice(0,120).join('')
+        if (!reply) throw Error('回信为空')
+        save(file,{...entry,status:'已回信',reply})
+        return reply
+      } catch (error) {
+        save(file,{...entry,status:'未取得回信'})
+        throw error
+      }
+    } finally { busy=false }
+  }
+  return {status,edit,letter}
+}
+
+export default {
+  id:'fish-companion', name:'给鱼养宠物', version:'1.0.0', api:1,
+  setup(api) {
+    const pet = createPet(api.dataDir(), (prompt,source) =>
+      api.core.hub.runSubagentTurn('fish-companion','宠物回信',prompt,{source,timeoutMs:90000}))
+    const background = async text => {
+      if (api.config().subagentBackground !== true) throw Error('后台子智能体开关已关闭')
+      return pet.letter(text,{kind:'system'})
+    }
+    api.tool(({chat,level}) => {
+      const owner = level === 'full' && chat.kind === 'private' && api.isOwner(chat.userId)
+      if (!owner && chat.kind !== 'system') return []
+      return api.defineTool({
+        name:'fish_companion', description:'你养的宠物。查看档案和今日信件、自己修改宠物设定，或主动写信。回完就睡，每天共两次。',
+        properties:{action:{type:'string',enum:['查看','改设定','写信']},field:{type:'string',enum:fields},text:{type:'string'}},required:['action'],
+        execute:async ({action,field,text}) => {
+          try {
+            if (action==='查看') return {ok:true,message:JSON.stringify(pet.status())}
+            if (action==='改设定') return {ok:true,message:JSON.stringify(pet.edit({[field]:text}))}
+            if (action!=='写信') throw Error('未知动作')
+            const reply = owner ? await pet.letter(text,{kind:'owner',chatId:chat.chatId}) : await background(text)
+            return {ok:true,message:reply}
+          } catch(error) {return {ok:false,message:error.message}}
+        }
+      })
+    })
+    return {status:pet.status,edit:pet.edit,writeLetter:background}
+  }
+}
