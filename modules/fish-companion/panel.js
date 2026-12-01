@@ -1,6 +1,6 @@
 const {useState,useEffect}=React
 const sections=['形象与档案','子代理人设卡','信箱']
-const colors=['#8fe2c0','#ceb6ff','#f5cc89']
+const colors=['#94d8ff','#ceb6ff','#f5cc89']
 return function Companion(){
   const [data,setData]=useState(null),[section,select]=useState(0),[edits,edit]=useState({}),[prefs,change]=useState({})
   const [letter,compose]=useState(''),[busy,lock]=useState(false),[notice,tell]=useState(''),[photo,show]=useState('')
@@ -23,8 +23,8 @@ return function Companion(){
   if(!data)return h('div',null,note,button('重新读取',refresh))
   const css=`
 .fc-room{--ink:#f4f3eb;color:var(--ink);background:#151d20;border:1px solid #354448;border-radius:22px;overflow:hidden;font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
-.fc-room *{box-sizing:border-box}.fc-head{display:flex;align-items:center;gap:20px;padding:26px clamp(16px,4vw,42px);background:linear-gradient(110deg,#20433a,#192c30 58%,#27283b)}
-.fc-photo{width:90px;height:90px;border-radius:22px;background:#32564a;display:grid;place-items:center;overflow:hidden;font-size:44px}.fc-photo img{width:100%;height:100%;object-fit:cover}
+.fc-room *{box-sizing:border-box}.fc-head{display:flex;align-items:center;gap:20px;padding:26px clamp(16px,4vw,42px);background:linear-gradient(110deg,#174c70,#17334b 58%,#27283b)}
+.fc-photo{width:90px;height:90px;border-radius:22px;background:#276b98;display:grid;place-items:center;overflow:hidden;font-size:44px}.fc-photo img{width:100%;height:100%;object-fit:cover}
 .fc-head h2,.fc-main h3{margin:0;color:var(--ink)}.fc-head h2{font-size:30px}.fc-head p,.fc-room small{color:#bdcbc8}.fc-head p{margin:3px 0}
 .fc-tabs{display:flex;flex-wrap:wrap;padding:0 16px;border-bottom:1px solid #344247}.fc-tabs button{border:0;background:transparent;padding:14px;color:#bdcbc8;cursor:pointer}.fc-tabs button[aria-pressed=true]{color:var(--t);box-shadow:inset 0 -3px var(--t)}
 .fc-main{padding:22px clamp(16px,4vw,42px);display:grid;gap:16px}.fc-room label{display:grid;gap:5px}.fc-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.fc-room input,.fc-room textarea,.fc-room select{width:100%;background:#1b282d;color:var(--ink);border:1px solid #49595b;border-radius:9px;padding:9px 12px;font:inherit}.fc-room textarea{resize:vertical}
@@ -36,17 +36,17 @@ return function Companion(){
     data.images.length>0&&h('label',null,'形象收藏',h('select',{value:imageId||'',disabled:busy,onChange:e=>{const portrait=e.target.value;run(async()=>{await request('/studio',{changes:{portrait}});await refresh()})}},h('option',{value:''},'默认形象'),...data.images.map(id=>h('option',{key:id,value:id},'形象 · '+id.slice(0,8))))),
     h('h3',null,'生活档案'),h('div',{className:'fc-grid'},...data.fields.map(field=>h('label',{key:field},field,h('input',{value:edits[field]??data.profile[field]??'',maxLength:180,onChange:e=>edit({...edits,[field]:e.target.value})})))),
     h('div',null,button('保存档案',async()=>{await request('/profile',{changes:edits});edit({});await refresh();tell('档案已保存')},!Object.keys(edits).length)))
-    :section===1?h(React.Fragment,null,h('h3',null,'子代理人设卡'),h('small',null,'小米每次醒来都会读这张卡。你和鱼都可以改写它。'),
+    :section===1?h(React.Fragment,null,h('h3',null,'子代理人设卡'),h('small',null,'宠物每次醒来都会读这张卡。你和鱼都可以改写它。'),
     h('label',null,'角色设定',h('textarea',{rows:9,maxLength:4000,value:prefs.card??data.studio.card,onChange:e=>change({...prefs,card:e.target.value})})),
     h('div',null,button('保存人设卡',()=>save('card'),!prefs.card?.trim())))
-    :h(React.Fragment,null,h('h3',null,'信箱位置'),h('label',null,'小屋里的文件夹',h('input',{value:prefs.mailbox??data.studio.mailbox,onChange:e=>change({...prefs,mailbox:e.target.value})})),
-    h('small',null,data.location+'　·　in 收来信，out 存回信'),h('div',null,button('保存信箱位置',()=>save('mailbox'),!prefs.mailbox?.trim())),
+    :h(React.Fragment,null,h('h3',null,'信箱位置'),h('label',null,'信箱文件夹（绝对路径）',h('input',{value:prefs.mailbox??data.studio.mailbox,onChange:e=>change({...prefs,mailbox:e.target.value})})),
+    h('small',null,(data.studio.defaultMailbox?'跟随 AuraBot 工作目录　':'自定义位置　')+data.location+'　·　in 收来信，out 存回信'),h('div',null,button('保存信箱位置',()=>save('mailbox'),!prefs.mailbox?.trim()),' ',button('恢复跟随 AuraBot',async()=>{await request('/studio',{changes:{mailbox:null}});change(old=>({...old,mailbox:undefined}));await refresh();tell('已恢复默认位置')},data.studio.defaultMailbox && !prefs.mailbox)),
     h('h3',null,'今日通信'),...data.today.map(item=>h('details',{key:item.digest},h('summary',null,new Date(item.at).toLocaleTimeString()+' · '+item.status),h('p',null,'来信　'+item.text),item.reply&&h('p',null,'回信　'+item.reply))),
     !data.today.length&&h('small',null,'今天还没有信件。'),h('label',null,'给宠物写信',h('textarea',{rows:3,maxLength:600,value:letter,onChange:e=>compose(e.target.value)})),
     !data.background&&h('small',null,'后台委派关闭，当前可从主人私聊写信。'),h('div',null,button('投信并叫醒一次',async()=>{try{await request('/letter',{text:letter});compose('');tell('已收到回信')}finally{await refresh()}},!data.background||!data.remaining||!letter.trim())))
   return h('section',{className:'fc-room',style:{'--t':accent}},h('style',null,css),
-    h('header',{className:'fc-head'},h('div',{className:'fc-photo'},photo?h('img',{src:photo,alt:data.profile.名字+'的形象'}):h('span',{'aria-label':'默认宠物形象'},'🪶')),
+    h('header',{className:'fc-head'},h('div',{className:'fc-photo'},photo?h('img',{src:photo,alt:data.profile.名字+'的形象'}):h('span',{'aria-label':'默认宠物形象'},'🐳')),
     h('div',null,h('h2',null,data.profile.名字),h('p',null,[data.profile.物种,data.profile.样貌].filter(Boolean).join(' · ')),h('small',null,'今日还可叫醒 '+data.remaining+' 次'))),
     h('nav',{className:'fc-tabs','aria-label':'宠物管理'},...sections.map((s,i)=>h('button',{key:s,'aria-pressed':section===i,onClick:()=>select(i)},s))),
-    h('div',{className:'fc-main'},panel,h('div',{className:'fc-row'},button('刷新',refresh),note)))
+    h('div',{className:'fc-main'},h('label',{className:'fc-row',style:{display:'flex'}},h('input',{type:'checkbox',role:'switch',style:{width:20,height:20},checked:data.studio.enabled,disabled:busy,onChange:e=>{const enabled=e.target.checked;run(async()=>{await request('/enabled',{enabled});await refresh()})}}),'养宠物总开关'),h('fieldset',{disabled:!data.studio.enabled||busy,style:{border:0,padding:0,margin:0,minWidth:0,display:'grid',gap:15}},panel),h('div',{className:'fc-row'},button('刷新',refresh),note)))
 }

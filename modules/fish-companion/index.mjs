@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 
 const fields = ['名字', '物种', '样貌', '性格', '说话方式', '喜好', '住处', '习惯']
-const defaults = { 名字: '小米', 物种: '小鸟', 样貌: '绿色羽毛' }
+const defaults = { 名字: '小米', 物种: '小鲸鱼', 样貌: '蓝色圆肚皮的小小肥鱼' }
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
 const save = (file, data) => {
   const temp = file + '.' + randomUUID() + '.tmp'
@@ -83,25 +83,35 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
 }
 
 export default {
-  id:'fish-companion', name:'给鱼养宠物', version:'1.2.0', api:1, panel:'panel.js', navGroup:'market',
+  id:'fish-companion', name:'给鱼养宠物', version:'1.3.0', api:1, panel:'panel.js', navGroup:'market',
   setup(api) {
     const pet = createPet(api.dataDir(), (prompt,source) =>
-      api.core.hub.runSubagentTurn('fish-companion','宠物回信',prompt,{source,timeoutMs:90000}),undefined,api.config().workspaceDir || api.dataDir())
+      api.core.hub.runSubagentTurn('fish-companion','宠物回信',prompt,{source,timeoutMs:90000}),undefined,()=>api.config().workspaceDir || api.dataDir())
+    const active = () => {if(!pet.room.config().enabled)throw Error('养宠物模块已关闭')}
     const background = async text => {
+      active()
       if (api.config().subagentBackground !== true) throw Error('后台子智能体开关已关闭')
       return pet.letter(text,{kind:'system'})
     }
     api.route('/status', () => ({ok:true,...pet.status(),studio:pet.room.config(),location:pet.room.location(),images:pet.room.images(),fields,background:api.config().subagentBackground === true}))
+    api.route('/enabled',async req=>{
+      try {
+        const {enabled}=await api.core.http.body(req)
+        if(typeof enabled!=='boolean')throw Error('开关值无效')
+        return {ok:true,value:pet.room.change({enabled}).enabled}
+      }catch(error){return {ok:false,message:error.message}}
+    })
     for(const [route,handle] of Object.entries({
-      '/studio':body=>pet.room.change(body.changes),
+      '/studio':body=>{if(Object.hasOwn(body.changes,'enabled'))throw Error('请使用模块总开关');return pet.room.change(body.changes)},
       '/upload':body=>pet.room.upload(body.data),
       '/picture':body=>pet.room.picture(body.id)
     })) api.route(route,async req=>{
-      try {return {ok:true,value:handle(await api.core.http.body(req))}}
+      try {if(route!=='/picture')active();return {ok:true,value:handle(await api.core.http.body(req))}}
       catch(error){return {ok:false,message:error.message}}
     })
     api.route('/profile', async req => {
       try {
+        active()
         const {changes} = await api.core.http.body(req)
         return {ok:true,profile:pet.edit(changes)}
       } catch(error) {return {ok:false,message:error.message}}
@@ -116,10 +126,11 @@ export default {
       const owner = level === 'full' && chat.kind === 'private' && api.isOwner(chat.userId)
       if (!owner && chat.kind !== 'system') return []
       return api.defineTool({
-        name:'fish_companion', description:'你养的宠物。查看档案和今日信件、决定宠物所有设定。text 可填整张人设卡、小屋内的信箱路径、现有图片编号（空串取消）、小屋子目录内的图片路径或上传图片 data URL，也可主动写信。回完就睡，每天共两次。',
+        name:'fish_companion', description:'你养的宠物。查看档案和今日信件、决定宠物所有设定。text 可填整张人设卡、信箱的本机绝对路径、现有图片编号（空串取消）、小屋子目录内的图片路径或上传图片 data URL，也可主动写信。回完就睡，每天共两次。',
         properties:{action:{type:'string',enum:['查看','改设定','写信','改人设卡','换信箱','选形象','上传形象','使用小屋图片']},field:{type:'string',enum:fields},text:{type:'string'}},required:['action'],
         execute:async ({action,field,text}) => {
           try {
+            active()
             if (action==='查看') return {ok:true,message:JSON.stringify({...pet.status(),...pet.room.config(),图片编号:pet.room.images()})}
             if (action==='改设定') return {ok:true,message:JSON.stringify(pet.edit({[field]:text}))}
             const setting={'改人设卡':'card','换信箱':'mailbox','选形象':'portrait'}[action]
@@ -133,6 +144,6 @@ export default {
         }
       })
     })
-    return {status:pet.status,edit:pet.edit,writeLetter:background}
+    return {status:pet.status,edit:changes=>{active();return pet.edit(changes)},writeLetter:background}
   }
 }

@@ -1,38 +1,51 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, renameSync, realpathSync, readdirSync, statSync } from 'node:fs'
-import { resolve, relative, isAbsolute, sep, join, dirname, extname } from 'node:path'
+import { resolve, relative, isAbsolute, sep, join, dirname, parse, extname } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 
 export function studio(dir, workspace) {
   const configFile = join(dir,'studio.json')
   const gallery = join(dir,'portraits')
-  const defaults = {mailbox:'小米/信箱', card:'你是鱼养的小鸟。你有自己的观察、想法和语气。读完鱼的来信，用自己的口吻写一封短回信。', portrait:''}
-  const config = () => ({...defaults,...(existsSync(configFile)?JSON.parse(readFileSync(configFile,'utf8')):{})})
+  const root = () => resolve(typeof workspace === 'function' ? workspace() : workspace)
+  const stored = () => existsSync(configFile) ? JSON.parse(readFileSync(configFile,'utf8')) : {}
+  const defaults = {card:'你是鱼养的小小肥鱼，一只蓝色小鲸鱼。你有自己的观察、想法和语气。读完来信，用自己的口吻短短地回一封。', portrait:'',enabled:true}
+  const config = () => {
+    const state = stored()
+    const defaultMailbox = !state.mailbox || state.mailbox === '小米/信箱'
+    const mailbox = resolve(root(), defaultMailbox ? '小米/信箱' : state.mailbox)
+    return {...defaults,...state,mailbox,defaultMailbox}
+  }
   const images = () => existsSync(gallery)?readdirSync(gallery).filter(x=>/^[a-f0-9]{64}\.(png|jpeg|webp)$/.test(x)):[]
   function folder(value, create=true) {
-    const root=realpathSync(workspace)
-    const target=resolve(root,value)
-    const rel=relative(root,target)
-    if(!rel || isAbsolute(rel) || rel.split(sep).some(x=>x==='..'||x.startsWith('.')||/[<>:"|?*]/.test(x))) throw Error('请选择鱼的小屋下的普通子文件夹')
-    let cursor=root
+    if(!isAbsolute(value) || (process.platform==='win32' && !/^[A-Za-z]:[\\/]/.test(value))) throw Error('请填写本机绝对路径，例如 D:\\宠物信箱')
+    const target=resolve(value)
+    const volume=parse(target).root
+    const rel=relative(volume,target)
+    if(!rel || rel.split(sep).some(x=>/[<>:"|?*]/.test(x))) throw Error('请选择普通文件夹')
+    let cursor=volume
     for(const part of rel.split(sep)){
       cursor=join(cursor,part)
       if(!existsSync(cursor)){if(!create)break;mkdirSync(cursor)}
-      if(relative(cursor,realpathSync(cursor))!=='')throw Error('信箱路径不能经过链接')
+      if(!statSync(cursor).isDirectory() || relative(cursor,realpathSync(cursor))!=='')throw Error('信箱路径不能经过链接')
     }
     return target
   }
   function change(patch) {
-    const next=config()
+    const next=stored()
     for(const [key,value] of Object.entries(patch)){
+      if(key==='mailbox' && value===null){delete next.mailbox;continue}
+      if(key==='enabled' && typeof value==='boolean'){next.enabled=value;continue}
       if(typeof value!=='string')throw Error('设置值无效')
-      if(key==='mailbox') {if(!value.trim())throw Error('请填写信箱位置');folder(join(value.trim(),'in'));folder(join(value.trim(),'out'));next.mailbox=value.trim()}
+      if(key==='mailbox') {
+        const path=folder(value.trim())
+        folder(join(path,'in'));folder(join(path,'out'));next.mailbox=path
+      }
       else if(key==='card' && value.trim() && value.length<=4000)next.card=value.trim()
       else if(key==='portrait' && (!value || images().includes(value)))next.portrait=value
       else throw Error('未知设置或内容无效')
     }
     const tmp=configFile+'.'+randomUUID()+'.tmp'
     writeFileSync(tmp,JSON.stringify(next),{flag:'wx'});renameSync(tmp,configFile)
-    return next
+    return config()
   }
   function upload(data) {
     const match=typeof data==='string' && data.length<1500000 && data.match(/^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/=]+)$/)
@@ -48,7 +61,9 @@ export function studio(dir, workspace) {
     return id
   }
   function importPicture(name) {
-    const file=resolve(realpathSync(workspace),name)
+    const file=resolve(root(),name)
+    const rel=relative(root(),file)
+    if(isAbsolute(rel) || rel.split(sep)[0]==='..')throw Error('请选择小屋里的图片')
     folder(dirname(file),false)
     const ext=extname(file).toLowerCase()
     const mime={'.jpg':'jpeg','.jpeg':'jpeg','.webp':'webp','.png':'png'}[ext]
@@ -63,5 +78,5 @@ export function studio(dir, workspace) {
     const path=folder(join(box,side))
     writeFileSync(join(path,id+'.txt'),text,{flag:'wx'})
   }
-  return {config,images,change,upload,importPicture,picture,writeLetter,location:()=>folder(config().mailbox,false)}
+  return {config,images,change,upload,importPicture,picture,writeLetter,location:()=>config().mailbox}
 }
