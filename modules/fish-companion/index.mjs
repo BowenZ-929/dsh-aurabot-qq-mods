@@ -1,3 +1,5 @@
+import {fishModel,fullTurn} from './lib/model.mjs'
+import {pets} from './lib/pets.mjs'
 import { restrictedTurn } from './lib/restricted.mjs'
 import { studio } from './lib/studio.mjs'
 import { readdirSync, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
@@ -5,7 +7,6 @@ import { join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 
 const fields = ['名字', '物种', '样貌', '性格', '说话方式', '喜好', '住处', '习惯']
-const defaults = { 名字: '小米', 物种: '小鲸鱼', 样貌: '蓝色圆肚皮的小小肥鱼' }
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
 const save = (file, data) => {
   const temp = file + '.' + randomUUID() + '.tmp'
@@ -21,7 +22,7 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
   mkdirSync(dir, {recursive:true})
   const room = studio(dir, workspace)
   const profileFile = join(dir, 'profile.json')
-  const profile = () => existsSync(profileFile) ? read(profileFile) : {...defaults}
+  const profile = () => room.config().profile ?? (existsSync(profileFile) ? read(profileFile) : {...pets.whale.profile})
   const day = () => new Intl.DateTimeFormat('sv-SE').format(now())
   const slot = (date, n) => join(dir, date + '-' + n + '.json')
   let busy = false
@@ -39,6 +40,23 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
   function records(date) {
     return readdirSync(dir).filter(name=>/^\d{4}-\d{2}-\d{2}-\d+\.json$/.test(name) && (!date || name.startsWith(date+'-'))).sort((a,b)=>a.localeCompare(b,'en',{numeric:true}))
   }
+  function history({page=1,includeTests=false}={}) {
+    if(!Number.isSafeInteger(page)||page<1)throw Error('页码无效')
+    const rows=records().map(name=>({name,folder:dir,test:false}))
+    const archive=join(dir,'test-archive')
+    if(includeTests===true && existsSync(archive)){
+      for(const name of readdirSync(archive)){
+        if(/^\d{4}-\d{2}-\d{2}-[a-f0-9-]+\.json$/i.test(name))rows.push({name,folder:archive,test:true})
+      }
+    }
+    const sorted=rows.map(({folder,name,test})=>{
+      const {at,text,reply,status,name:petName,letterId}=read(join(folder,name))
+      return {id:letterId||name,at,text,reply,status,petName,test}
+    }).sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')))
+    const pages=Math.max(1,Math.ceil(sorted.length/20))
+    const current=Math.min(page,pages)
+    return {items:sorted.slice((current-1)*20,current*20),total:sorted.length,page:current,pages}
+  }
   function status() {
     const today=records(day()).map(name=>read(join(dir,name)))
     const owner=policy()
@@ -51,7 +69,7 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
       if (!fields.includes(key)) throw Error('未知的设定项')
       next[key] = checked(value, 180)
     }
-    save(profileFile,next)
+    room.writeProfile(next)
     return next
   }
   async function letter(text, source) {
@@ -82,9 +100,9 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
       try {
         room.writeLetter(settings.mailbox,'in',letterId,text)
         let history=[]
-        const depth=mode==='restricted'?3:mode==='full'?options.history:0
+        const depth=mode==='restricted'?5:mode==='full'?options.history:0
         if(depth){
-          history=records().filter(name=>join(dir,name)!==file).map(name=>read(join(dir,name))).filter(item=>item.reply).slice(-depth).map(item=>({来信:item.text,回信:item.reply}))
+          history=records().filter(name=>join(dir,name)!==file).map(name=>read(join(dir,name))).filter(item=>item.status==='已回信' && item.reply).slice(-depth).map(item=>({来信:item.text,回信:item.reply}))
         }
         const system=mode==='full'?'你是鱼养的独立宠物，按角色卡回应本封来信，可使用宿主允许的工具。':'你是鱼养的宠物。按角色卡用文字回信，最多三句。'
         const prompt=JSON.stringify({角色卡:settings.card,宠物:pet,...(mode==='full' && history.length?{近期通信:history}:{}),来信:text})
@@ -102,16 +120,17 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
       }
     } finally { busy=false }
   }
-  return {status,edit,letter,room,configure,policy}
+  return {status,history,edit,letter,room,configure,policy,switchPet:id=>room.switchPet(id,profile())}
 }
 
 export default {
-  id:'fish-companion', name:'给鱼养宠物', version:'1.5.0', api:1, panel:'panel.js', navGroup:'market',
+  id:'fish-companion', name:'给鱼养宠物', version:'1.7.1', api:1, panel:'panel.js', navGroup:'express',
   setup(api) {
     const pet=createPet(api.dataDir(),(text,source,mode,system,options,history)=>{
       if(mode==='restricted')return restrictedTurn(api,system+' 可用 pet_read_recent_mail 查看最近往来。\n'+text,history,90)
-      if(mode==='full')return api.core.hub.runSubagentTurn('fish-companion','宠物回信',system+'\n'+text,{source,timeoutMs:options.timeout*1000})
-      return api.ask({system,text,maxTokens:mode==='letter'?250:600,reasoningEffort:'low'})
+      const model=fishModel(api)
+      if(mode==='full')return fullTurn(api,system+'\n'+text,source,options.timeout*1000,model)
+      return api.ask({system,text,model,maxTokens:mode==='letter'?250:600,reasoningEffort:'low'})
     },undefined,()=>api.config().workspaceDir || api.dataDir())
     api.route('/owner-policy',async req=>{
       try{return {ok:true,value:pet.configure(await api.core.http.body(req))}}
@@ -123,7 +142,9 @@ export default {
       if (pet.policy().mode!=='letter' && api.config().subagentBackground !== true) throw Error('后台子智能体开关已关闭')
       return pet.letter(text,{kind:'system'})
     }
-    api.route('/status', () => ({ok:true,...pet.status(),studio:pet.room.config(),location:pet.room.location(),images:pet.room.images(),fields,background:api.config().subagentBackground === true}))
+    const currentModel=()=>{try{return fishModel(api)}catch{return null}}
+    api.route('/history',async req=>({ok:true,...pet.history(await api.core.http.body(req))}))
+    api.route('/status', () => ({ok:true,...pet.status(),chatModel:currentModel(),studio:pet.room.config(),presets:Object.entries(pets).map(([id,p])=>({id,title:p.title,icon:p.icon,theme:p.theme})),location:pet.room.location(),images:pet.room.images(),fields,background:api.config().subagentBackground === true}))
     api.route('/enabled',async req=>{
       try {
         const {enabled}=await api.core.http.body(req)
@@ -132,6 +153,7 @@ export default {
       }catch(error){return {ok:false,message:error.message}}
     })
     for(const [route,handle] of Object.entries({
+      '/preset':body=>pet.switchPet(body.id),
       '/studio':body=>{if(Object.hasOwn(body.changes,'enabled'))throw Error('请使用模块总开关');return pet.room.change(body.changes)},
       '/upload':body=>pet.room.upload(body.data),
       '/picture':body=>pet.room.picture(body.id)
@@ -156,15 +178,16 @@ export default {
       const owner = level === 'full' && chat.kind === 'private' && api.isOwner(chat.userId)
       if (!owner && chat.kind !== 'system') return []
       return api.defineTool({
-        name:'fish_companion', description:'你养的宠物。查看档案和今日信件、决定宠物所有设定。text 可填整张人设卡、信箱的本机绝对路径、现有图片编号（空串取消）、小屋子目录内的图片路径或上传图片 data URL，也可主动写信。回完就睡，次数由主人设置。',
-        properties:{action:{type:'string',enum:['查看','改设定','写信','改人设卡','换信箱','恢复默认信箱','选形象','上传形象','使用小屋图片']},field:{type:'string',enum:fields},text:{type:'string'}},required:['action'],
+        name:'fish_companion', description:'你养的宠物。查看档案和今日信件、决定宠物所有设定。text 可填整张人设卡、信箱的本机绝对路径、现有图片编号（空串取消）、小屋子目录内的图片路径或上传图片 data URL，也可主动写信。可切换小小肥鱼、小鹦鹉、小橘猫预设，配色值为 auto、blue、green、orange。回完就睡，次数由主人设置。',
+        properties:{action:{type:'string',enum:['查看','改设定','写信','改人设卡','换信箱','恢复默认信箱','切换预设','切换配色','选形象','上传形象','使用小屋图片']},field:{type:'string',enum:fields},text:{type:'string'}},required:['action'],
         execute:async ({action,field,text}) => {
           try {
             active()
             if (action==='查看') return {ok:true,message:JSON.stringify({...pet.status(),...pet.room.config(),图片编号:pet.room.images()})}
             if (action==='改设定') return {ok:true,message:JSON.stringify(pet.edit({[field]:text}))}
             if(action==='恢复默认信箱')return {ok:true,message:JSON.stringify(pet.room.change({mailbox:null}))}
-            const setting={'改人设卡':'card','换信箱':'mailbox','选形象':'portrait'}[action]
+            if(action==='切换预设'){pet.switchPet(Object.entries(pets).find(([id,p])=>id===text||p.title===text)?.[0]);return {ok:true,message:pet.status().profile.物种}}
+            const setting={'切换配色':'theme','改人设卡':'card','换信箱':'mailbox','选形象':'portrait'}[action]
             if(setting)return {ok:true,message:JSON.stringify(pet.room.change({[setting]:text}))}
             if(action==='使用小屋图片')return {ok:true,message:pet.room.importPicture(text)}
             if(action==='上传形象')return {ok:true,message:pet.room.upload(text)}
@@ -175,6 +198,21 @@ export default {
         }
       })
     })
-    return {status:pet.status,edit:changes=>{active();return pet.edit(changes)},writeLetter:background}
+    function activitySummary(){
+      const cfg=pet.room.config()
+      if(!cfg.enabled)return ''
+      const state=pet.status()
+      const canWrite=state.remaining>0 && (state.policy.mode==='letter'||api.config().subagentBackground===true)
+      return '我的宠物：'+JSON.stringify(state.profile)+'。可以自行选择 petEdit 修改档案、人设卡或主题。'+(canWrite?'也可以用 petLetter 写信，今日剩余 '+state.remaining+' 次。':'目前不能投信。')+'由我决定是否做，不必每天执行。'
+    }
+    function editActivity(field,text){
+      active()
+      if(fields.includes(field))return pet.edit({[field]:text})
+      if(field==='预设'){pet.switchPet(Object.entries(pets).find(([id,p])=>id===text||p.title===text)?.[0]);return pet.status().profile}
+      const key={'人设卡':'card','配色':'theme','信箱':'mailbox','形象编号':'portrait'}[field]
+      if(!key)throw Error('自主活动不能修改该设置')
+      return pet.room.change({[key]:text})
+    }
+    return {activitySummary,editActivity,status:pet.status,edit:changes=>{active();return pet.edit(changes)},writeLetter:background}
   }
 }

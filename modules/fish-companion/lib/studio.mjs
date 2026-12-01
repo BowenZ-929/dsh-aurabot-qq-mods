@@ -1,3 +1,4 @@
+import {pets} from './pets.mjs'
 import { mkdirSync, readFileSync, writeFileSync, existsSync, renameSync, realpathSync, readdirSync, statSync } from 'node:fs'
 import { resolve, relative, isAbsolute, sep, join, dirname, parse, extname } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -7,12 +8,13 @@ export function studio(dir, workspace) {
   const gallery = join(dir,'portraits')
   const root = () => resolve(typeof workspace === 'function' ? workspace() : workspace)
   const stored = () => existsSync(configFile) ? JSON.parse(readFileSync(configFile,'utf8')) : {}
-  const defaults = {card:'你是鱼养的小小肥鱼，一只蓝色小鲸鱼。你有自己的观察、想法和语气。读完来信，用自己的口吻短短地回一封。', portrait:'',enabled:true}
+  const defaults = {preset:'whale',theme:'auto',card:pets.whale.card, portrait:'',enabled:true}
   const config = () => {
     const state = stored()
     const defaultMailbox = !state.mailbox || state.mailbox === '小米/信箱'
     const mailbox = resolve(root(), defaultMailbox ? '小米/信箱' : state.mailbox)
-    return {...defaults,...state,mailbox,defaultMailbox}
+    const {variants,...visible}=state
+    return {...defaults,...visible,mailbox,defaultMailbox}
   }
   const images = () => existsSync(gallery)?readdirSync(gallery).filter(x=>/^[a-f0-9]{64}\.(png|jpeg|webp)$/.test(x)):[]
   function folder(value, create=true) {
@@ -29,6 +31,20 @@ export function studio(dir, workspace) {
     }
     return target
   }
+  function persist(next) {
+    const tmp=configFile+'.'+randomUUID()+'.tmp'
+    writeFileSync(tmp,JSON.stringify(next),{flag:'wx'});renameSync(tmp,configFile)
+  }
+  function switchPet(id,profile) {
+    if(!Object.hasOwn(pets,id))throw Error('未知宠物预设')
+    const current=config()
+    if(current.preset===id)return
+    const next=stored()
+    const variants={...next.variants,[current.preset]:{profile,card:current.card,portrait:current.portrait}}
+    const selected=variants[id]||{profile:pets[id].profile,card:pets[id].card,portrait:''}
+    persist({...next,variants,preset:id,...selected})
+  }
+  function writeProfile(profile){persist({...stored(),profile})}
   function change(patch) {
     const next=stored()
     for(const [key,value] of Object.entries(patch)){
@@ -39,12 +55,12 @@ export function studio(dir, workspace) {
         const path=folder(value.trim())
         folder(join(path,'in'));folder(join(path,'out'));next.mailbox=path
       }
+      else if(key==='theme' && ['auto','blue','green','orange'].includes(value))next.theme=value
       else if(key==='card' && value.trim() && value.length<=4000)next.card=value.trim()
       else if(key==='portrait' && (!value || images().includes(value)))next.portrait=value
       else throw Error('未知设置或内容无效')
     }
-    const tmp=configFile+'.'+randomUUID()+'.tmp'
-    writeFileSync(tmp,JSON.stringify(next),{flag:'wx'});renameSync(tmp,configFile)
+    persist(next)
     return config()
   }
   function upload(data) {
@@ -78,5 +94,5 @@ export function studio(dir, workspace) {
     const path=folder(join(box,side))
     writeFileSync(join(path,id+'.txt'),text,{flag:'wx'})
   }
-  return {config,images,change,upload,importPicture,picture,writeLetter,location:()=>config().mailbox}
+  return {config,switchPet,writeProfile,images,change,upload,importPicture,picture,writeLetter,location:()=>config().mailbox}
 }
