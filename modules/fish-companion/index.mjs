@@ -124,7 +124,7 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
 }
 
 export default {
-  id:'fish-companion', name:'给鱼养宠物', version:'1.7.1', api:1, panel:'panel.js', navGroup:'express',
+  id:'fish-companion', name:'给鱼养宠物', version:'0.7.1', api:1, panel:'panel.js', navGroup:'express',
   setup(api) {
     const pet=createPet(api.dataDir(),(text,source,mode,system,options,history)=>{
       if(mode==='restricted')return restrictedTurn(api,system+' 可用 pet_read_recent_mail 查看最近往来。\n'+text,history,90)
