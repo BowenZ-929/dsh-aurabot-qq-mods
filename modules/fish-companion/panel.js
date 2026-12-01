@@ -8,6 +8,7 @@ return function Companion(){
   async function refresh(){setData(await request('/status'))}
   async function run(fn){lock(true);tell('');try{await fn()}catch(e){tell(e.message)}finally{lock(false)}}
   useEffect(()=>{run(refresh)},[])
+  const [policyDraft,setPolicyDraft]=useState({})
   const imageId=data?.studio.portrait
   useEffect(()=>{let live=true;show('');if(imageId)request('/picture',{id:imageId}).then(r=>{if(live)show(r.value)}).catch(e=>{if(live)tell(e.message)});return()=>{live=false}},[imageId])
   const accent=colors[section]
@@ -43,10 +44,19 @@ return function Companion(){
     h('small',null,(data.studio.defaultMailbox?'跟随 AuraBot 工作目录　':'自定义位置　')+data.location+'　·　in 收来信，out 存回信'),h('div',null,button('保存信箱位置',()=>save('mailbox'),!prefs.mailbox?.trim()),' ',button('恢复跟随 AuraBot',async()=>{await request('/studio',{changes:{mailbox:null}});change(old=>({...old,mailbox:undefined}));await refresh();tell('已恢复默认位置')},data.studio.defaultMailbox && !prefs.mailbox)),
     h('h3',null,'今日通信'),...data.today.map(item=>h('details',{key:item.digest},h('summary',null,new Date(item.at).toLocaleTimeString()+' · '+item.status),h('p',null,'来信　'+item.text),item.reply&&h('p',null,'回信　'+item.reply))),
     !data.today.length&&h('small',null,'今天还没有信件。'),h('label',null,'给宠物写信',h('textarea',{rows:3,maxLength:600,value:letter,onChange:e=>compose(e.target.value)})),
-    !data.background&&h('small',null,'后台子智能体已关闭。要从面板投信，到 AuraBot → 系统 → 权限 → 后台子智能体，选择「开」并保存。主人私聊仍可写信。'),h('div',null,button('投信并叫醒一次',async()=>{try{await request('/letter',{text:letter});compose('');tell('已收到回信')}finally{await refresh()}},!data.background||!data.remaining||!letter.trim())))
+    data.policy.mode==='full'&&h('aside',{style:{borderLeft:'3px solid #e8b976',padding:'8px 14px',background:'#1a2c46'}},
+      h('strong',null,'后台子智能体 · '+(data.background?'已开启':'已关闭')),
+      h('p',null,'设置位置：AuraBot → 系统 → 权限 → 后台子智能体。选择「开」或「关」后保存。主人私聊写信无需开启。'),
+      h('small',null,'这是全局权限。开启后，其他具备委派能力的模块也可以在无人聊天时启动子任务，消耗模型额度，并使用宿主授予子任务的本机命令和文件工具。宠物的每日额度只管本模块。')),h('div',null,button('投信并叫醒一次',async()=>{try{await request('/letter',{text:letter});compose('');tell('已收到回信')}finally{await refresh()}},(data.policy.mode==='full'&&!data.background)||!data.remaining||!letter.trim())))
   return h('section',{className:'fc-room',style:{'--t':accent}},h('style',null,css),
     h('header',{className:'fc-head'},h('div',{className:'fc-photo'},photo?h('img',{src:photo,alt:data.profile.名字+'的形象'}):h('span',{'aria-label':'默认宠物形象'},'🐳')),
     h('div',null,h('h2',null,data.profile.名字),h('p',null,[data.profile.物种,data.profile.样貌].filter(Boolean).join(' · ')),h('small',null,'今日还可叫醒 '+data.remaining+' 次'))),
     h('nav',{className:'fc-tabs','aria-label':'宠物管理'},...sections.map((s,i)=>h('button',{key:s,'aria-pressed':section===i,onClick:()=>select(i)},s))),
-    h('div',{className:'fc-main'},h('label',{className:'fc-row',style:{display:'flex'}},h('input',{type:'checkbox',role:'switch',style:{width:20,height:20},checked:data.studio.enabled,disabled:busy,onChange:e=>{const enabled=e.target.checked;run(async()=>{await request('/enabled',{enabled});await refresh()})}}),'养宠物总开关'),h('fieldset',{disabled:!data.studio.enabled||busy,style:{border:0,padding:0,margin:0,minWidth:0,display:'grid',gap:15}},panel),h('div',{className:'fc-row'},button('刷新',refresh),note)))
+    h('div',{className:'fc-main'},h('label',{className:'fc-row',style:{display:'flex'}},h('input',{type:'checkbox',role:'switch',style:{width:20,height:20},checked:data.studio.enabled,disabled:busy,onChange:e=>{const enabled=e.target.checked;run(async()=>{await request('/enabled',{enabled});await refresh()})}}),'养宠物总开关'),h('details',null,h('summary',null,'主人设置 · 权限和每日额度'),
+      h('label',null,'权限档位',h('select',{value:policyDraft.mode??data.policy.mode,onChange:e=>setPolicyDraft({...policyDraft,mode:e.target.value})},
+        h('option',{value:'letter'},'省流模式 · 只读当前来信'),h('option',{value:'memory'},'通信记忆 · 可回顾最近三封'),h('option',{value:'full'},'完全模式 · 使用宿主子代理工具'))),
+      h('small',null,(policyDraft.mode??data.policy.mode)==='full'?'完全模式允许宿主提供的本机命令和文件操作，后台投信还需全局委派权限。':'文字模式由模块递送来信和保存回信，宠物没有命令或文件工具。'),
+      h('label',null,'每天可叫醒次数（0 表示暂停）',h('input',{type:'number',min:0,max:999,step:1,value:policyDraft.limit??data.policy.limit,onChange:e=>setPolicyDraft({...policyDraft,limit:e.target.value})})),
+      button('保存主人设置',async()=>{const limit=policyDraft.limit??data.policy.limit;if(limit==='')throw Error('请填写每日额度');await request('/owner-policy',{mode:policyDraft.mode??data.policy.mode,limit:Number(limit)});setPolicyDraft({});await refresh();tell('权限和额度已保存')},!Object.keys(policyDraft).length)),
+    h('fieldset',{disabled:!data.studio.enabled||busy,style:{border:0,padding:0,margin:0,minWidth:0,display:'grid',gap:15}},panel),h('div',{className:'fc-row'},button('刷新',refresh),note)))
 }

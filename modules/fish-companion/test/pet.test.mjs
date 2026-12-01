@@ -38,8 +38,10 @@ test('并发与失败不会多叫醒，空信和无效档案不扣次数',async 
 test('主人和系统入口，不向群聊暴露；关闭后台不扣额度',async t=>{
   const dir=folder(t), calls=[]
   let factory,enabled=false
-  const service=mod.setup({route:()=>{},dataDir:()=>dir,core:{hub:{runSubagentTurn:async(...args)=>{calls.push(args);return '啾。'}}},
+  const routes={}
+  const service=mod.setup({route:(k,f)=>routes[k]=f,dataDir:()=>dir,core:{http:{body:async x=>x},hub:{runSubagentTurn:async(...args)=>{calls.push(args);return '啾。'}}},
     config:()=>({subagentBackground:enabled}),tool:f=>{factory=f},defineTool:x=>x,isOwner:id=>id==='1'})
+  await routes['/owner-policy']({mode:'full',limit:2})
   assert.deepEqual(factory({chat:{kind:'group'},level:'social'}),[])
   await assert.rejects(service.writeLetter('试试'),/关闭/)
   assert.equal(service.status().remaining,2)
@@ -54,6 +56,7 @@ test('面板和鱼共用角色卡、画廊、通信位置；搬信箱保留额�
   mod.setup({dataDir:()=>dir,config:()=>({workspaceDir:dir,subagentBackground:true}),isOwner:()=>true,
     core:{http:{body:async body=>body},hub:{runSubagentTurn:async(...args)=>{calls.push(args);return '晚安。'}}},
     route:(k,f)=>{routes[k]=f},defineTool:x=>x,tool:f=>{tool=f({chat:{kind:'private',userId:'1',chatId:'private:1'},level:'full'})}})
+  await routes['/owner-policy']({mode:'full',limit:2})
   const act=(action,text)=>tool.execute({action,text})
   assert.equal(routes['/status']().studio.mailbox,join(dir,'小米/信箱'))
   assert.equal((await routes['/studio']({changes:{mailbox:join(dir,'窗台/信箱')}})).ok,true)
@@ -103,4 +106,28 @@ test('默认位置动态跟随宿主；固定绝对路径独立，旧设置可�
   fs.writeFileSync(join(dir,'studio.json'),JSON.stringify({mailbox:'旧信箱',card:'旧角色卡'}))
   assert.equal(state().location,join(workspace,'旧信箱'))
   assert.equal(state().studio.card,'旧角色卡')
+})
+test('省流与通信记忆只能走无工具文本接口；当天调额、零额度和防越权',async t=>{
+  const dir=folder(t),routes={},requests=[]
+  let companion
+  const service=mod.setup({dataDir:()=>dir,config:()=>({workspaceDir:dir,subagentBackground:false}),isOwner:()=>true,
+    ask:async opts=>{requests.push(opts);return '文字回信。'},core:{http:{body:async b=>b},hub:{runSubagentTurn:()=>assert.fail('文字模式不能启动特权子代理')}},
+    route:(k,f)=>routes[k]=f,defineTool:x=>x,tool:f=>companion=f({level:'full',chat:{kind:'private',userId:'1',chatId:'private:1'}})})
+  assert.deepEqual(service.status().policy,{mode:'letter',limit:2})
+  const owner=body=>routes['/owner-policy'](body)
+  await service.writeLetter('第一封')
+  await service.writeLetter('第二封')
+  assert.doesNotMatch(requests[1].text,/第一封/)
+  await assert.rejects(service.writeLetter('第三封'),/用完/)
+  assert.equal((await owner({mode:'memory',limit:3})).ok,true)
+  await service.writeLetter('第三封')
+  assert.equal(JSON.parse(requests[2].text).近期通信.length,2)
+  assert.ok(requests.every(x=>!('tools' in x)))
+  assert.equal((await companion.execute({action:'改额度',text:'99'})).ok,false)
+  assert.equal((await companion.execute({action:'改设定',field:'limit',text:'99'})).ok,false)
+  await owner({mode:'letter',limit:0})
+  assert.equal(service.status().today.length,3);assert.equal(service.status().remaining,0)
+  await assert.rejects(service.writeLetter('新信'),/用完/)
+  assert.equal((await owner({mode:'full',limit:-1})).ok,false)
+  assert.deepEqual(service.status().policy,{mode:'letter',limit:0})
 })

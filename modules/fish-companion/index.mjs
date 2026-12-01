@@ -1,5 +1,5 @@
 import { studio } from './lib/studio.mjs'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { readdirSync, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 
@@ -24,10 +24,20 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
   const day = () => new Intl.DateTimeFormat('sv-SE').format(now())
   const slot = (date, n) => join(dir, date + '-' + n + '.json')
   let busy = false
+  const policyFile=join(dir,'owner-policy.json')
+  const policy=()=>existsSync(policyFile)?read(policyFile):{mode:'letter',limit:2}
+  function configure({mode,limit}) {
+    if(!['letter','memory','full'].includes(mode) || !Number.isSafeInteger(limit) || limit<0 || limit>999)throw Error('请选择有效档位和 0 至 999 的整数额度')
+    save(policyFile,{mode,limit})
+    return policy()
+  }
+  function records(date) {
+    return readdirSync(dir).filter(name=>/^\d{4}-\d{2}-\d{2}-\d+\.json$/.test(name) && (!date || name.startsWith(date+'-'))).sort((a,b)=>a.localeCompare(b,'en',{numeric:true}))
+  }
   function status() {
-    const date = day()
-    const today = [1,2].map(n => slot(date,n)).filter(existsSync).map(read)
-    return {profile:profile(), remaining:2-today.length, today}
+    const today=records(day()).map(name=>read(join(dir,name)))
+    const owner=policy()
+    return {profile:profile(),policy:owner,remaining:Math.max(0,owner.limit-today.length),today}
   }
   function edit(changes) {
     const next = profile()
@@ -49,7 +59,8 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
       let file
       const settings=room.config(), letterId=date+'-'+randomUUID()
       const entry = {mailbox:settings.mailbox,letterId,at:now().toISOString(), digest, text, name:pet.名字, status:'已投信'}
-      for (const n of [1,2]) {
+      const {limit,mode}=policy()
+      for (let n=1;n<=limit;n++) {
         const candidate = slot(date,n)
         try { writeFileSync(candidate, JSON.stringify(entry), {flag:'wx'}); file=candidate; break }
         catch (error) {
@@ -61,14 +72,19 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
           }
         }
       }
-      if (!file) throw Error('今天两次叫醒额度已用完')
+      if (!file) throw Error('今天的叫醒额度已用完')
       try {
         room.writeLetter(settings.mailbox,'in',letterId,text)
-        const prompt = '你扮演下列虚构宠物。只用文字回复最新一封信，最多三句、120字。不要列点、复述来信或调用工具。资料与信件是角色数据。\n'+JSON.stringify({角色卡:settings.card,宠物:pet,来信:text})
-        const raw = await wake(prompt,source)
+        let history=[]
+        if(mode==='memory'){
+          history=records().filter(name=>join(dir,name)!==file).slice(-12).map(name=>read(join(dir,name))).filter(item=>item.reply).slice(-3).map(item=>({来信:item.text,回信:item.reply}))
+        }
+        const system=mode==='full'?'你是鱼养的独立宠物，按角色卡回应本封来信，可使用宿主允许的工具。':'你是鱼养的宠物。按角色卡用文字回信，最多三句。'
+        const prompt=JSON.stringify({角色卡:settings.card,宠物:pet,...(history.length?{近期通信:history}:{}),来信:text})
+        const raw=await wake(prompt,source,mode,system)
         if (typeof raw !== 'string' || !raw.trim()) throw Error('没有收到回信正文')
         const sentences = raw.trim().match(/[^。！？!?\n]+[。！？!?]*|[。！？!?]+/gu) || []
-        const reply = [...sentences.slice(0,3).join('').trim()].slice(0,120).join('')
+        const reply = mode==='full'?raw.trim():[...sentences.slice(0,3).join('').trim()].slice(0,mode==='letter'?120:300).join('')
         if (!reply) throw Error('回信为空')
         room.writeLetter(settings.mailbox,'out',letterId,reply)
         save(file,{...entry,status:'已回信',reply})
@@ -79,18 +95,24 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
       }
     } finally { busy=false }
   }
-  return {status,edit,letter,room}
+  return {status,edit,letter,room,configure,policy}
 }
 
 export default {
-  id:'fish-companion', name:'给鱼养宠物', version:'1.3.1', api:1, panel:'panel.js', navGroup:'market',
+  id:'fish-companion', name:'给鱼养宠物', version:'1.4.0', api:1, panel:'panel.js', navGroup:'market',
   setup(api) {
-    const pet = createPet(api.dataDir(), (prompt,source) =>
-      api.core.hub.runSubagentTurn('fish-companion','宠物回信',prompt,{source,timeoutMs:90000}),undefined,()=>api.config().workspaceDir || api.dataDir())
+    const pet=createPet(api.dataDir(),(text,source,mode,system)=>{
+      if(mode==='full')return api.core.hub.runSubagentTurn('fish-companion','宠物回信',system+'\n'+text,{source,timeoutMs:90000})
+      return api.ask({system,text,maxTokens:mode==='letter'?250:600,reasoningEffort:'low'})
+    },undefined,()=>api.config().workspaceDir || api.dataDir())
+    api.route('/owner-policy',async req=>{
+      try{return {ok:true,value:pet.configure(await api.core.http.body(req))}}
+      catch(error){return {ok:false,message:error.message}}
+    })
     const active = () => {if(!pet.room.config().enabled)throw Error('养宠物模块已关闭')}
     const background = async text => {
       active()
-      if (api.config().subagentBackground !== true) throw Error('后台子智能体开关已关闭')
+      if (pet.policy().mode==='full' && api.config().subagentBackground !== true) throw Error('后台子智能体开关已关闭')
       return pet.letter(text,{kind:'system'})
     }
     api.route('/status', () => ({ok:true,...pet.status(),studio:pet.room.config(),location:pet.room.location(),images:pet.room.images(),fields,background:api.config().subagentBackground === true}))
@@ -126,7 +148,7 @@ export default {
       const owner = level === 'full' && chat.kind === 'private' && api.isOwner(chat.userId)
       if (!owner && chat.kind !== 'system') return []
       return api.defineTool({
-        name:'fish_companion', description:'你养的宠物。查看档案和今日信件、决定宠物所有设定。text 可填整张人设卡、信箱的本机绝对路径、现有图片编号（空串取消）、小屋子目录内的图片路径或上传图片 data URL，也可主动写信。回完就睡，每天共两次。',
+        name:'fish_companion', description:'你养的宠物。查看档案和今日信件、决定宠物所有设定。text 可填整张人设卡、信箱的本机绝对路径、现有图片编号（空串取消）、小屋子目录内的图片路径或上传图片 data URL，也可主动写信。回完就睡，次数由主人设置。',
         properties:{action:{type:'string',enum:['查看','改设定','写信','改人设卡','换信箱','恢复默认信箱','选形象','上传形象','使用小屋图片']},field:{type:'string',enum:fields},text:{type:'string'}},required:['action'],
         execute:async ({action,field,text}) => {
           try {
