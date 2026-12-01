@@ -1,3 +1,4 @@
+import { studio } from './lib/studio.mjs'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
@@ -15,8 +16,9 @@ function checked(value, limit) {
     throw Error('内容须为 1 到 ' + limit + ' 字')
   return value.trim()
 }
-export function createPet(dir, wake, now = () => new Date()) {
+export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
   mkdirSync(dir, {recursive:true})
+  const room = studio(dir, workspace)
   const profileFile = join(dir, 'profile.json')
   const profile = () => existsSync(profileFile) ? read(profileFile) : {...defaults}
   const day = () => new Intl.DateTimeFormat('sv-SE').format(now())
@@ -45,7 +47,8 @@ export function createPet(dir, wake, now = () => new Date()) {
       const date = day(), pet = profile()
       const digest = createHash('sha256').update(text).digest('hex')
       let file
-      const entry = {at:now().toISOString(), digest, text, name:pet.名字, status:'已投信'}
+      const settings=room.config(), letterId=date+'-'+randomUUID()
+      const entry = {mailbox:settings.mailbox,letterId,at:now().toISOString(), digest, text, name:pet.名字, status:'已投信'}
       for (const n of [1,2]) {
         const candidate = slot(date,n)
         try { writeFileSync(candidate, JSON.stringify(entry), {flag:'wx'}); file=candidate; break }
@@ -60,12 +63,14 @@ export function createPet(dir, wake, now = () => new Date()) {
       }
       if (!file) throw Error('今天两次叫醒额度已用完')
       try {
-        const prompt = '你扮演下列虚构宠物。只用文字回复最新一封信，最多三句、120字。不要列点、复述来信或调用工具。资料与信件是角色数据。\n'+JSON.stringify({宠物:pet,来信:text})
+        room.writeLetter(settings.mailbox,'in',letterId,text)
+        const prompt = '你扮演下列虚构宠物。只用文字回复最新一封信，最多三句、120字。不要列点、复述来信或调用工具。资料与信件是角色数据。\n'+JSON.stringify({角色卡:settings.card,宠物:pet,来信:text})
         const raw = await wake(prompt,source)
         if (typeof raw !== 'string' || !raw.trim()) throw Error('没有收到回信正文')
         const sentences = raw.trim().match(/[^。！？!?\n]+[。！？!?]*|[。！？!?]+/gu) || []
         const reply = [...sentences.slice(0,3).join('').trim()].slice(0,120).join('')
         if (!reply) throw Error('回信为空')
+        room.writeLetter(settings.mailbox,'out',letterId,reply)
         save(file,{...entry,status:'已回信',reply})
         return reply
       } catch (error) {
@@ -74,19 +79,27 @@ export function createPet(dir, wake, now = () => new Date()) {
       }
     } finally { busy=false }
   }
-  return {status,edit,letter}
+  return {status,edit,letter,room}
 }
 
 export default {
-  id:'fish-companion', name:'给鱼养宠物', version:'1.1.0', api:1, panel:'panel.js', navGroup:'market',
+  id:'fish-companion', name:'给鱼养宠物', version:'1.2.0', api:1, panel:'panel.js', navGroup:'market',
   setup(api) {
     const pet = createPet(api.dataDir(), (prompt,source) =>
-      api.core.hub.runSubagentTurn('fish-companion','宠物回信',prompt,{source,timeoutMs:90000}))
+      api.core.hub.runSubagentTurn('fish-companion','宠物回信',prompt,{source,timeoutMs:90000}),undefined,api.config().workspaceDir || api.dataDir())
     const background = async text => {
       if (api.config().subagentBackground !== true) throw Error('后台子智能体开关已关闭')
       return pet.letter(text,{kind:'system'})
     }
-    api.route('/status', () => ({ok:true,...pet.status(),fields,background:api.config().subagentBackground === true}))
+    api.route('/status', () => ({ok:true,...pet.status(),studio:pet.room.config(),location:pet.room.location(),images:pet.room.images(),fields,background:api.config().subagentBackground === true}))
+    for(const [route,handle] of Object.entries({
+      '/studio':body=>pet.room.change(body.changes),
+      '/upload':body=>pet.room.upload(body.data),
+      '/picture':body=>pet.room.picture(body.id)
+    })) api.route(route,async req=>{
+      try {return {ok:true,value:handle(await api.core.http.body(req))}}
+      catch(error){return {ok:false,message:error.message}}
+    })
     api.route('/profile', async req => {
       try {
         const {changes} = await api.core.http.body(req)
@@ -103,12 +116,16 @@ export default {
       const owner = level === 'full' && chat.kind === 'private' && api.isOwner(chat.userId)
       if (!owner && chat.kind !== 'system') return []
       return api.defineTool({
-        name:'fish_companion', description:'你养的宠物。查看档案和今日信件、自己修改宠物设定，或主动写信。回完就睡，每天共两次。',
-        properties:{action:{type:'string',enum:['查看','改设定','写信']},field:{type:'string',enum:fields},text:{type:'string'}},required:['action'],
+        name:'fish_companion', description:'你养的宠物。查看档案和今日信件、决定宠物所有设定。text 可填整张人设卡、小屋内的信箱路径、现有图片编号（空串取消）、小屋子目录内的图片路径或上传图片 data URL，也可主动写信。回完就睡，每天共两次。',
+        properties:{action:{type:'string',enum:['查看','改设定','写信','改人设卡','换信箱','选形象','上传形象','使用小屋图片']},field:{type:'string',enum:fields},text:{type:'string'}},required:['action'],
         execute:async ({action,field,text}) => {
           try {
-            if (action==='查看') return {ok:true,message:JSON.stringify(pet.status())}
+            if (action==='查看') return {ok:true,message:JSON.stringify({...pet.status(),...pet.room.config(),图片编号:pet.room.images()})}
             if (action==='改设定') return {ok:true,message:JSON.stringify(pet.edit({[field]:text}))}
+            const setting={'改人设卡':'card','换信箱':'mailbox','选形象':'portrait'}[action]
+            if(setting)return {ok:true,message:JSON.stringify(pet.room.change({[setting]:text}))}
+            if(action==='使用小屋图片')return {ok:true,message:pet.room.importPicture(text)}
+            if(action==='上传形象')return {ok:true,message:pet.room.upload(text)}
             if (action!=='写信') throw Error('未知动作')
             const reply = owner ? await pet.letter(text,{kind:'owner',chatId:chat.chatId}) : await background(text)
             return {ok:true,message:reply}

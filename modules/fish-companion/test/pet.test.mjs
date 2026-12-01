@@ -48,3 +48,31 @@ test('主人和系统入口，不向群聊暴露；关闭后台不扣额度',asy
   enabled=true;await service.writeLetter('晚')
   assert.deepEqual(calls.map(c=>c[3].source.kind),['owner','system'])
 })
+test('面板和鱼共用角色卡、画廊、通信位置；搬信箱保留额度和老信', async t=>{
+  const dir=folder(t), routes={}, calls=[]
+  let tool
+  mod.setup({dataDir:()=>dir,config:()=>({workspaceDir:dir,subagentBackground:true}),isOwner:()=>true,
+    core:{http:{body:async body=>body},hub:{runSubagentTurn:async(...args)=>{calls.push(args);return '晚安。'}}},
+    route:(k,f)=>{routes[k]=f},defineTool:x=>x,tool:f=>{tool=f({chat:{kind:'private',userId:'1',chatId:'private:1'},level:'full'})}})
+  const act=(action,text)=>tool.execute({action,text})
+  assert.equal(routes['/status']().studio.mailbox,'小米/信箱')
+  assert.equal((await routes['/studio']({changes:{mailbox:'窗台/信箱'}})).ok,true)
+  assert.equal((await act('改人设卡','怕水，睡前喜欢讲一件今天发现的小事。')).ok,true)
+  const data='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
+  const pic=await routes['/upload']({data})
+  assert.equal(pic.ok,true)
+  assert.equal((await routes['/picture']({id:pic.value})).value,data)
+  assert.equal((await act('选形象','')).ok,true)
+  assert.equal((await act('选形象',pic.value)).ok,true)
+  assert.equal((await act('写信','睡前看见了什么')).ok,true)
+  assert.match(calls[0][2],/怕水/)
+  const fs=await import('node:fs')
+  const filesAt=side=>fs.readdirSync(join(dir,'窗台/信箱',side))
+  assert.equal(fs.readFileSync(join(dir,'窗台/信箱/in',filesAt('in')[0]),'utf8'),'睡前看见了什么')
+  assert.equal(fs.readFileSync(join(dir,'窗台/信箱/out',filesAt('out')[0]),'utf8'),'晚安。')
+  assert.equal((await act('换信箱','书桌/通信')).ok,true)
+  assert.equal(routes['/status']().remaining,1)
+  assert.equal(filesAt('in').length,1)
+  assert.equal((await act('换信箱','../outside')).ok,false)
+  assert.equal((await routes['/upload']({data:'data:image/png;base64,YQ=='})).ok,false)
+})

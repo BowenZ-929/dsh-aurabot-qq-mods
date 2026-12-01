@@ -1,32 +1,52 @@
 const {useState,useEffect}=React
-return function PetPanel() {
-  const [data,setData]=useState(null), [changes,setChanges]=useState({})
-  const [letter,setLetter]=useState(''), [busy,setBusy]=useState(false), [notice,setNotice]=useState('')
-  async function request(path,body) {
-    const result=await call(path,body)
-    if(!result?.ok) throw Error(result?.message || '读取失败')
-    return result
-  }
-  async function refresh() {setData(await request('/status'))}
-  async function run(action) {
-    setBusy(true);setNotice('')
-    try {await action()} catch(error){setNotice(error.message)} finally{setBusy(false)}
-  }
+const sections=['形象与档案','子代理人设卡','信箱']
+const colors=['#8fe2c0','#ceb6ff','#f5cc89']
+return function Companion(){
+  const [data,setData]=useState(null),[section,select]=useState(0),[edits,edit]=useState({}),[prefs,change]=useState({})
+  const [letter,compose]=useState(''),[busy,lock]=useState(false),[notice,tell]=useState(''),[photo,show]=useState('')
+  async function request(path,body){const r=await call(path,body);if(!r?.ok)throw Error(r?.message||'请求失败');return r}
+  async function refresh(){setData(await request('/status'))}
+  async function run(fn){lock(true);tell('');try{await fn()}catch(e){tell(e.message)}finally{lock(false)}}
   useEffect(()=>{run(refresh)},[])
-  const btn=(label,action,disabled=false)=>h('button',{type:'button',className:'ab-btn',disabled:busy||disabled,onClick:()=>run(action)},label)
-  return h('div',{style:{display:'grid',gap:16}},
-    h('div',null,btn('刷新',refresh),' ',h('span',{role:'status'},busy?'处理中…':notice)),
-    data && h(ui.Card,{title:'宠物档案 · '+data.profile.名字},
-      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(200px,1fr))',gap:12}},
-        ...data.fields.map(field=>h('label',{key:field,style:{display:'grid',gap:4}},field,
-          h('input',{className:'ab-input',maxLength:180,disabled:busy,value:changes[field]??data.profile[field]??'',onChange:e=>setChanges({...changes,[field]:e.target.value})})))),
-      btn('保存档案',async()=>{await request('/profile',{changes});setChanges({});await refresh();setNotice('档案已保存')},!Object.keys(changes).length)),
-    data && h(ui.Card,{title:'今日信箱'},
-      h('p',null,'今天还能叫醒 '+data.remaining+' / 2 次'),
-      ...data.today.map(item=>h('details',{key:item.digest},h('summary',null,new Date(item.at).toLocaleTimeString()+' · '+item.status),
-        h('p',null,'来信　'+item.text),item.reply && h('p',null,'回信　'+item.reply))),
-      !data.today.length && h('p',{className:'ab-muted'},'今天还没有信件。'),
-      h('label',{style:{display:'grid',gap:6}},'给宠物写信',h('textarea',{className:'ab-input',rows:3,maxLength:600,value:letter,disabled:busy,onChange:e=>setLetter(e.target.value)})),
-      !data.background && h('p',{className:'ab-note'},'后台子智能体已关闭。面板投信需要这项权限；鱼仍可在主人私聊中写信。'),
-      btn('投信并叫醒一次',async()=>{try {await request('/letter',{text:letter});setLetter('');setNotice('回信已收入今日信箱')} finally {await refresh()}},!letter.trim()||!data.remaining||!data.background)))
+  const imageId=data?.studio.portrait
+  useEffect(()=>{let live=true;show('');if(imageId)request('/picture',{id:imageId}).then(r=>{if(live)show(r.value)}).catch(e=>{if(live)tell(e.message)});return()=>{live=false}},[imageId])
+  const accent=colors[section]
+  const button=(text,fn,disabled=false)=>h('button',{type:'button',className:'fc-button',disabled:busy||disabled,onClick:()=>run(fn)},text)
+  async function save(key){await request('/studio',{changes:{[key]:prefs[key]}});change(old=>{const next={...old};delete next[key];return next});await refresh();tell('已保存')}
+  async function upload(file){
+    if(!file)return
+    if(file.size>1048576)throw Error('图片须在 1 MB 以内')
+    const data=await new Promise((ok,fail)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result);reader.onerror=()=>fail(Error('读取图片失败'));reader.readAsDataURL(file)})
+    await request('/upload',{data});await refresh();tell('形象已更新')
+  }
+  const note=h('div',{role:'status',className:'fc-note'},busy?'正在处理…':notice)
+  if(!data)return h('div',null,note,button('重新读取',refresh))
+  const css=`
+.fc-room{--ink:#f4f3eb;color:var(--ink);background:#151d20;border:1px solid #354448;border-radius:22px;overflow:hidden;font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+.fc-room *{box-sizing:border-box}.fc-head{display:flex;align-items:center;gap:20px;padding:26px clamp(16px,4vw,42px);background:linear-gradient(110deg,#20433a,#192c30 58%,#27283b)}
+.fc-photo{width:90px;height:90px;border-radius:22px;background:#32564a;display:grid;place-items:center;overflow:hidden;font-size:44px}.fc-photo img{width:100%;height:100%;object-fit:cover}
+.fc-head h2,.fc-main h3{margin:0;color:var(--ink)}.fc-head h2{font-size:30px}.fc-head p,.fc-room small{color:#bdcbc8}.fc-head p{margin:3px 0}
+.fc-tabs{display:flex;flex-wrap:wrap;padding:0 16px;border-bottom:1px solid #344247}.fc-tabs button{border:0;background:transparent;padding:14px;color:#bdcbc8;cursor:pointer}.fc-tabs button[aria-pressed=true]{color:var(--t);box-shadow:inset 0 -3px var(--t)}
+.fc-main{padding:22px clamp(16px,4vw,42px);display:grid;gap:16px}.fc-room label{display:grid;gap:5px}.fc-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.fc-room input,.fc-room textarea,.fc-room select{width:100%;background:#1b282d;color:var(--ink);border:1px solid #49595b;border-radius:9px;padding:9px 12px;font:inherit}.fc-room textarea{resize:vertical}
+.fc-button,.fc-upload{border:1px solid #526660;border-radius:9px;padding:8px 15px;background:#293b3a;color:var(--ink);cursor:pointer}.fc-button:disabled{opacity:.48;cursor:default}.fc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px 20px}
+.fc-room details{background:#202e32;padding:10px 14px;border-radius:8px}.fc-note{color:var(--t);min-height:1em}.fc-room summary{cursor:pointer}.fc-room small{overflow-wrap:anywhere}
+`
+  const panel=section===0?h(React.Fragment,null,
+    h('h3',null,'宠物形象'),h('div',{className:'fc-row'},h('label',{className:'fc-upload'},'上传形象图',h('input',{type:'file',accept:'image/png,image/jpeg,image/webp',disabled:busy,onChange:e=>{const f=e.target.files[0];e.target.value='';run(()=>upload(f))}})),h('small',null,'PNG、JPEG、WebP · 最大 1 MB')),
+    data.images.length>0&&h('label',null,'形象收藏',h('select',{value:imageId||'',disabled:busy,onChange:e=>{const portrait=e.target.value;run(async()=>{await request('/studio',{changes:{portrait}});await refresh()})}},h('option',{value:''},'默认形象'),...data.images.map(id=>h('option',{key:id,value:id},'形象 · '+id.slice(0,8))))),
+    h('h3',null,'生活档案'),h('div',{className:'fc-grid'},...data.fields.map(field=>h('label',{key:field},field,h('input',{value:edits[field]??data.profile[field]??'',maxLength:180,onChange:e=>edit({...edits,[field]:e.target.value})})))),
+    h('div',null,button('保存档案',async()=>{await request('/profile',{changes:edits});edit({});await refresh();tell('档案已保存')},!Object.keys(edits).length)))
+    :section===1?h(React.Fragment,null,h('h3',null,'子代理人设卡'),h('small',null,'小米每次醒来都会读这张卡。你和鱼都可以改写它。'),
+    h('label',null,'角色设定',h('textarea',{rows:9,maxLength:4000,value:prefs.card??data.studio.card,onChange:e=>change({...prefs,card:e.target.value})})),
+    h('div',null,button('保存人设卡',()=>save('card'),!prefs.card?.trim())))
+    :h(React.Fragment,null,h('h3',null,'信箱位置'),h('label',null,'小屋里的文件夹',h('input',{value:prefs.mailbox??data.studio.mailbox,onChange:e=>change({...prefs,mailbox:e.target.value})})),
+    h('small',null,data.location+'　·　in 收来信，out 存回信'),h('div',null,button('保存信箱位置',()=>save('mailbox'),!prefs.mailbox?.trim())),
+    h('h3',null,'今日通信'),...data.today.map(item=>h('details',{key:item.digest},h('summary',null,new Date(item.at).toLocaleTimeString()+' · '+item.status),h('p',null,'来信　'+item.text),item.reply&&h('p',null,'回信　'+item.reply))),
+    !data.today.length&&h('small',null,'今天还没有信件。'),h('label',null,'给宠物写信',h('textarea',{rows:3,maxLength:600,value:letter,onChange:e=>compose(e.target.value)})),
+    !data.background&&h('small',null,'后台委派关闭，当前可从主人私聊写信。'),h('div',null,button('投信并叫醒一次',async()=>{try{await request('/letter',{text:letter});compose('');tell('已收到回信')}finally{await refresh()}},!data.background||!data.remaining||!letter.trim())))
+  return h('section',{className:'fc-room',style:{'--t':accent}},h('style',null,css),
+    h('header',{className:'fc-head'},h('div',{className:'fc-photo'},photo?h('img',{src:photo,alt:data.profile.名字+'的形象'}):h('span',{'aria-label':'默认宠物形象'},'🪶')),
+    h('div',null,h('h2',null,data.profile.名字),h('p',null,[data.profile.物种,data.profile.样貌].filter(Boolean).join(' · ')),h('small',null,'今日还可叫醒 '+data.remaining+' 次'))),
+    h('nav',{className:'fc-tabs','aria-label':'宠物管理'},...sections.map((s,i)=>h('button',{key:s,'aria-pressed':section===i,onClick:()=>select(i)},s))),
+    h('div',{className:'fc-main'},panel,h('div',{className:'fc-row'},button('刷新',refresh),note)))
 }
