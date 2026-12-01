@@ -38,7 +38,7 @@ test('并发与失败不会多叫醒，空信和无效档案不扣次数',async 
 test('主人和系统入口，不向群聊暴露；关闭后台不扣额度',async t=>{
   const dir=folder(t), calls=[]
   let factory,enabled=false
-  const service=mod.setup({dataDir:()=>dir,core:{hub:{runSubagentTurn:async(...args)=>{calls.push(args);return '啾。'}}},
+  const service=mod.setup({route:()=>{},dataDir:()=>dir,core:{hub:{runSubagentTurn:async(...args)=>{calls.push(args);return '啾。'}}},
     config:()=>({subagentBackground:enabled}),tool:f=>{factory=f},defineTool:x=>x,isOwner:id=>id==='1'})
   assert.deepEqual(factory({chat:{kind:'group'},level:'social'}),[])
   await assert.rejects(service.writeLetter('试试'),/关闭/)

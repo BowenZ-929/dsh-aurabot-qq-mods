@@ -78,7 +78,7 @@ export function createPet(dir, wake, now = () => new Date()) {
 }
 
 export default {
-  id:'fish-companion', name:'给鱼养宠物', version:'1.0.0', api:1,
+  id:'fish-companion', name:'给鱼养宠物', version:'1.1.0', api:1, panel:'panel.js', navGroup:'market',
   setup(api) {
     const pet = createPet(api.dataDir(), (prompt,source) =>
       api.core.hub.runSubagentTurn('fish-companion','宠物回信',prompt,{source,timeoutMs:90000}))
@@ -86,6 +86,19 @@ export default {
       if (api.config().subagentBackground !== true) throw Error('后台子智能体开关已关闭')
       return pet.letter(text,{kind:'system'})
     }
+    api.route('/status', () => ({ok:true,...pet.status(),fields,background:api.config().subagentBackground === true}))
+    api.route('/profile', async req => {
+      try {
+        const {changes} = await api.core.http.body(req)
+        return {ok:true,profile:pet.edit(changes)}
+      } catch(error) {return {ok:false,message:error.message}}
+    })
+    api.route('/letter', async req => {
+      try {
+        const {text} = await api.core.http.body(req)
+        return {ok:true,reply:await background(text)}
+      } catch(error) {return {ok:false,message:error.message}}
+    })
     api.tool(({chat,level}) => {
       const owner = level === 'full' && chat.kind === 'private' && api.isOwner(chat.userId)
       if (!owner && chat.kind !== 'system') return []
