@@ -97,7 +97,7 @@ test('默认位置动态跟随宿主；固定绝对路径独立，旧设置可�
   await assert.rejects(service.writeLetter('x'));assert.throws(()=>service.edit({名字:'X'}));assert.equal(calls.length,0)
   assert.equal(state().remaining,2)
   await routes['/enabled']({enabled:true})
-  assert.equal((await change({mailbox:null})).ok,true)
+  assert.equal((await tool.execute({action:'恢复默认信箱'})).ok,true)
   assert.equal(state().location,join(workspace,'小米/信箱'))
   const fs=await import('node:fs')
   fs.writeFileSync(join(dir,'studio.json'),JSON.stringify({mailbox:'旧信箱',card:'旧角色卡'}))

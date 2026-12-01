@@ -22,14 +22,14 @@ return function Companion(){
   const note=h('div',{role:'status',className:'fc-note'},busy?'正在处理…':notice)
   if(!data)return h('div',null,note,button('重新读取',refresh))
   const css=`
-.fc-room{--ink:#f4f3eb;color:var(--ink);background:#151d20;border:1px solid #354448;border-radius:22px;overflow:hidden;font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
-.fc-room *{box-sizing:border-box}.fc-head{display:flex;align-items:center;gap:20px;padding:26px clamp(16px,4vw,42px);background:linear-gradient(110deg,#174c70,#17334b 58%,#27283b)}
+.fc-room{--ink:#eff5ff;color:var(--ink);background:#111d30;border:1px solid #30435c;border-radius:22px;overflow:hidden;font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+.fc-room input{accent-color:#68b9ff}.fc-room *{box-sizing:border-box}.fc-head{display:flex;align-items:center;gap:20px;padding:26px clamp(16px,4vw,42px);background:linear-gradient(110deg,#174c70,#17334b 58%,#202e48)}
 .fc-photo{width:90px;height:90px;border-radius:22px;background:#276b98;display:grid;place-items:center;overflow:hidden;font-size:44px}.fc-photo img{width:100%;height:100%;object-fit:cover}
-.fc-head h2,.fc-main h3{margin:0;color:var(--ink)}.fc-head h2{font-size:30px}.fc-head p,.fc-room small{color:#bdcbc8}.fc-head p{margin:3px 0}
-.fc-tabs{display:flex;flex-wrap:wrap;padding:0 16px;border-bottom:1px solid #344247}.fc-tabs button{border:0;background:transparent;padding:14px;color:#bdcbc8;cursor:pointer}.fc-tabs button[aria-pressed=true]{color:var(--t);box-shadow:inset 0 -3px var(--t)}
-.fc-main{padding:22px clamp(16px,4vw,42px);display:grid;gap:16px}.fc-room label{display:grid;gap:5px}.fc-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.fc-room input,.fc-room textarea,.fc-room select{width:100%;background:#1b282d;color:var(--ink);border:1px solid #49595b;border-radius:9px;padding:9px 12px;font:inherit}.fc-room textarea{resize:vertical}
-.fc-button,.fc-upload{border:1px solid #526660;border-radius:9px;padding:8px 15px;background:#293b3a;color:var(--ink);cursor:pointer}.fc-button:disabled{opacity:.48;cursor:default}.fc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px 20px}
-.fc-room details{background:#202e32;padding:10px 14px;border-radius:8px}.fc-note{color:var(--t);min-height:1em}.fc-room summary{cursor:pointer}.fc-room small{overflow-wrap:anywhere}
+.fc-head h2,.fc-main h3{margin:0;color:var(--ink)}.fc-head h2{font-size:30px}.fc-head p,.fc-room small{color:#b8cbe4}.fc-head p{margin:3px 0}
+.fc-tabs{display:flex;flex-wrap:wrap;padding:0 16px;border-bottom:1px solid #30425e}.fc-tabs button{border:0;background:transparent;padding:14px;color:#b8cbe4;cursor:pointer}.fc-tabs button[aria-pressed=true]{color:var(--t);box-shadow:inset 0 -3px var(--t)}
+.fc-main{padding:22px clamp(16px,4vw,42px);display:grid;gap:16px}.fc-room label{display:grid;gap:5px}.fc-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.fc-room input,.fc-room textarea,.fc-room select{width:100%;background:#192a42;color:var(--ink);border:1px solid #415a79;border-radius:9px;padding:9px 12px;font:inherit}.fc-room textarea{resize:vertical}
+.fc-button,.fc-upload{border:1px solid #47698b;border-radius:9px;padding:8px 15px;background:#213b59;color:var(--ink);cursor:pointer}.fc-button:disabled{opacity:.48;cursor:default}.fc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px 20px}
+.fc-room details{background:#1a2c46;padding:10px 14px;border-radius:8px}.fc-note{color:var(--t);min-height:1em}.fc-room summary{cursor:pointer}.fc-room small{overflow-wrap:anywhere}
 `
   const panel=section===0?h(React.Fragment,null,
     h('h3',null,'宠物形象'),h('div',{className:'fc-row'},h('label',{className:'fc-upload'},'上传形象图',h('input',{type:'file',accept:'image/png,image/jpeg,image/webp',disabled:busy,onChange:e=>{const f=e.target.files[0];e.target.value='';run(()=>upload(f))}})),h('small',null,'PNG、JPEG、WebP · 最大 1 MB')),
@@ -43,7 +43,7 @@ return function Companion(){
     h('small',null,(data.studio.defaultMailbox?'跟随 AuraBot 工作目录　':'自定义位置　')+data.location+'　·　in 收来信，out 存回信'),h('div',null,button('保存信箱位置',()=>save('mailbox'),!prefs.mailbox?.trim()),' ',button('恢复跟随 AuraBot',async()=>{await request('/studio',{changes:{mailbox:null}});change(old=>({...old,mailbox:undefined}));await refresh();tell('已恢复默认位置')},data.studio.defaultMailbox && !prefs.mailbox)),
     h('h3',null,'今日通信'),...data.today.map(item=>h('details',{key:item.digest},h('summary',null,new Date(item.at).toLocaleTimeString()+' · '+item.status),h('p',null,'来信　'+item.text),item.reply&&h('p',null,'回信　'+item.reply))),
     !data.today.length&&h('small',null,'今天还没有信件。'),h('label',null,'给宠物写信',h('textarea',{rows:3,maxLength:600,value:letter,onChange:e=>compose(e.target.value)})),
-    !data.background&&h('small',null,'后台委派关闭，当前可从主人私聊写信。'),h('div',null,button('投信并叫醒一次',async()=>{try{await request('/letter',{text:letter});compose('');tell('已收到回信')}finally{await refresh()}},!data.background||!data.remaining||!letter.trim())))
+    !data.background&&h('small',null,'后台子智能体已关闭。要从面板投信，到 AuraBot → 系统 → 权限 → 后台子智能体，选择「开」并保存。主人私聊仍可写信。'),h('div',null,button('投信并叫醒一次',async()=>{try{await request('/letter',{text:letter});compose('');tell('已收到回信')}finally{await refresh()}},!data.background||!data.remaining||!letter.trim())))
   return h('section',{className:'fc-room',style:{'--t':accent}},h('style',null,css),
     h('header',{className:'fc-head'},h('div',{className:'fc-photo'},photo?h('img',{src:photo,alt:data.profile.名字+'的形象'}):h('span',{'aria-label':'默认宠物形象'},'🐳')),
     h('div',null,h('h2',null,data.profile.名字),h('p',null,[data.profile.物种,data.profile.样貌].filter(Boolean).join(' · ')),h('small',null,'今日还可叫醒 '+data.remaining+' 次'))),

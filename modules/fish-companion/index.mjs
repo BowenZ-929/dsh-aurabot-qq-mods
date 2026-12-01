@@ -83,7 +83,7 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
 }
 
 export default {
-  id:'fish-companion', name:'给鱼养宠物', version:'1.3.0', api:1, panel:'panel.js', navGroup:'market',
+  id:'fish-companion', name:'给鱼养宠物', version:'1.3.1', api:1, panel:'panel.js', navGroup:'market',
   setup(api) {
     const pet = createPet(api.dataDir(), (prompt,source) =>
       api.core.hub.runSubagentTurn('fish-companion','宠物回信',prompt,{source,timeoutMs:90000}),undefined,()=>api.config().workspaceDir || api.dataDir())
@@ -127,12 +127,13 @@ export default {
       if (!owner && chat.kind !== 'system') return []
       return api.defineTool({
         name:'fish_companion', description:'你养的宠物。查看档案和今日信件、决定宠物所有设定。text 可填整张人设卡、信箱的本机绝对路径、现有图片编号（空串取消）、小屋子目录内的图片路径或上传图片 data URL，也可主动写信。回完就睡，每天共两次。',
-        properties:{action:{type:'string',enum:['查看','改设定','写信','改人设卡','换信箱','选形象','上传形象','使用小屋图片']},field:{type:'string',enum:fields},text:{type:'string'}},required:['action'],
+        properties:{action:{type:'string',enum:['查看','改设定','写信','改人设卡','换信箱','恢复默认信箱','选形象','上传形象','使用小屋图片']},field:{type:'string',enum:fields},text:{type:'string'}},required:['action'],
         execute:async ({action,field,text}) => {
           try {
             active()
             if (action==='查看') return {ok:true,message:JSON.stringify({...pet.status(),...pet.room.config(),图片编号:pet.room.images()})}
             if (action==='改设定') return {ok:true,message:JSON.stringify(pet.edit({[field]:text}))}
+            if(action==='恢复默认信箱')return {ok:true,message:JSON.stringify(pet.room.change({mailbox:null}))}
             const setting={'改人设卡':'card','换信箱':'mailbox','选形象':'portrait'}[action]
             if(setting)return {ok:true,message:JSON.stringify(pet.room.change({[setting]:text}))}
             if(action==='使用小屋图片')return {ok:true,message:pet.room.importPicture(text)}
