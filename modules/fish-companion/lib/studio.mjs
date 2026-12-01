@@ -48,12 +48,12 @@ export function studio(dir, workspace) {
     return config()
   }
   function upload(data) {
-    const match=typeof data==='string' && data.length<1500000 && data.match(/^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/=]+)$/)
-    if(!match) throw Error('请选择 1 MB 以内的 PNG、JPEG 或 WebP')
+    const match=typeof data==='string' && data.length<16777300 && data.match(/^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/=]+)$/)
+    if(!match) throw Error('请选择 12 MB 以内的 PNG、JPEG 或 WebP')
     const bytes=Buffer.from(match[2],'base64')
     const ext=match[1]
     const valid=ext==='png'?bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a':ext==='jpeg'?bytes[0]===255 && bytes[1]===216 && bytes[2]===255:bytes.toString('ascii',0,4)==='RIFF' && bytes.toString('ascii',8,12)==='WEBP'
-    if(!valid || bytes.length>1048576)throw Error('图片格式或大小无效')
+    if(!valid || bytes.length>12582912)throw Error('图片格式或大小无效')
     const id=createHash('sha256').update(bytes).digest('hex')+'.'+ext
     mkdirSync(gallery,{recursive:true})
     if(!existsSync(join(gallery,id)))writeFileSync(join(gallery,id),bytes,{flag:'wx'})
@@ -67,7 +67,7 @@ export function studio(dir, workspace) {
     folder(dirname(file),false)
     const ext=extname(file).toLowerCase()
     const mime={'.jpg':'jpeg','.jpeg':'jpeg','.webp':'webp','.png':'png'}[ext]
-    if(!mime || relative(file,realpathSync(file))!=='' || !statSync(file).isFile() || statSync(file).size>1048576)throw Error('请选择小屋内 1 MB 以内的普通图片')
+    if(!mime || relative(file,realpathSync(file))!=='' || !statSync(file).isFile() || statSync(file).size>12582912)throw Error('请选择小屋内 12 MB 以内的普通图片')
     return upload('data:image/'+mime+';base64,'+readFileSync(file).toString('base64'))
   }
   function picture(id) {

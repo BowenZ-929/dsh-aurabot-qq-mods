@@ -1,3 +1,4 @@
+import { restrictedTurn } from './lib/restricted.mjs'
 import { studio } from './lib/studio.mjs'
 import { readdirSync, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
@@ -25,10 +26,14 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
   const slot = (date, n) => join(dir, date + '-' + n + '.json')
   let busy = false
   const policyFile=join(dir,'owner-policy.json')
-  const policy=()=>existsSync(policyFile)?read(policyFile):{mode:'letter',limit:2}
-  function configure({mode,limit}) {
-    if(!['letter','memory','full'].includes(mode) || !Number.isSafeInteger(limit) || limit<0 || limit>999)throw Error('请选择有效档位和 0 至 999 的整数额度')
-    save(policyFile,{mode,limit})
+  const policy=()=>{
+    const saved=existsSync(policyFile)?read(policyFile):{}
+    return {...{mode:'letter',limit:2,timeout:90,replySize:1200,history:0},...saved,mode:saved.mode==='memory'?'letter':saved.mode||'letter'}
+  }
+  function configure({mode,limit,timeout=policy().timeout,replySize=policy().replySize,history=policy().history}) {
+    if(!['letter','restricted','full'].includes(mode) || !Number.isSafeInteger(limit) || limit<0 || limit>999)throw Error('请选择有效档位和 0 至 999 的整数额度')
+    if(!Number.isInteger(timeout)||timeout<15||timeout>300||!Number.isInteger(replySize)||replySize<120||replySize>8000||!Number.isInteger(history)||history<0||history>10)throw Error('完整档参数超出范围')
+    save(policyFile,{mode,limit,timeout,replySize,history})
     return policy()
   }
   function records(date) {
@@ -59,7 +64,8 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
       let file
       const settings=room.config(), letterId=date+'-'+randomUUID()
       const entry = {mailbox:settings.mailbox,letterId,at:now().toISOString(), digest, text, name:pet.名字, status:'已投信'}
-      const {limit,mode}=policy()
+      const options=policy()
+      const {limit,mode}=options
       for (let n=1;n<=limit;n++) {
         const candidate = slot(date,n)
         try { writeFileSync(candidate, JSON.stringify(entry), {flag:'wx'}); file=candidate; break }
@@ -76,15 +82,16 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
       try {
         room.writeLetter(settings.mailbox,'in',letterId,text)
         let history=[]
-        if(mode==='memory'){
-          history=records().filter(name=>join(dir,name)!==file).slice(-12).map(name=>read(join(dir,name))).filter(item=>item.reply).slice(-3).map(item=>({来信:item.text,回信:item.reply}))
+        const depth=mode==='restricted'?3:mode==='full'?options.history:0
+        if(depth){
+          history=records().filter(name=>join(dir,name)!==file).map(name=>read(join(dir,name))).filter(item=>item.reply).slice(-depth).map(item=>({来信:item.text,回信:item.reply}))
         }
         const system=mode==='full'?'你是鱼养的独立宠物，按角色卡回应本封来信，可使用宿主允许的工具。':'你是鱼养的宠物。按角色卡用文字回信，最多三句。'
-        const prompt=JSON.stringify({角色卡:settings.card,宠物:pet,...(history.length?{近期通信:history}:{}),来信:text})
-        const raw=await wake(prompt,source,mode,system)
+        const prompt=JSON.stringify({角色卡:settings.card,宠物:pet,...(mode==='full' && history.length?{近期通信:history}:{}),来信:text})
+        const raw=await wake(prompt,source,mode,system,options,history)
         if (typeof raw !== 'string' || !raw.trim()) throw Error('没有收到回信正文')
         const sentences = raw.trim().match(/[^。！？!?\n]+[。！？!?]*|[。！？!?]+/gu) || []
-        const reply = mode==='full'?raw.trim():[...sentences.slice(0,3).join('').trim()].slice(0,mode==='letter'?120:300).join('')
+        const reply = mode==='full'?[...raw.trim()].slice(0,options.replySize).join(''):[...sentences.slice(0,3).join('').trim()].slice(0,mode==='letter'?120:300).join('')
         if (!reply) throw Error('回信为空')
         room.writeLetter(settings.mailbox,'out',letterId,reply)
         save(file,{...entry,status:'已回信',reply})
@@ -99,10 +106,11 @@ export function createPet(dir, wake, now = () => new Date(), workspace = dir) {
 }
 
 export default {
-  id:'fish-companion', name:'给鱼养宠物', version:'1.4.0', api:1, panel:'panel.js', navGroup:'market',
+  id:'fish-companion', name:'给鱼养宠物', version:'1.5.0', api:1, panel:'panel.js', navGroup:'market',
   setup(api) {
-    const pet=createPet(api.dataDir(),(text,source,mode,system)=>{
-      if(mode==='full')return api.core.hub.runSubagentTurn('fish-companion','宠物回信',system+'\n'+text,{source,timeoutMs:90000})
+    const pet=createPet(api.dataDir(),(text,source,mode,system,options,history)=>{
+      if(mode==='restricted')return restrictedTurn(api,system+' 可用 pet_read_recent_mail 查看最近往来。\n'+text,history,90)
+      if(mode==='full')return api.core.hub.runSubagentTurn('fish-companion','宠物回信',system+'\n'+text,{source,timeoutMs:options.timeout*1000})
       return api.ask({system,text,maxTokens:mode==='letter'?250:600,reasoningEffort:'low'})
     },undefined,()=>api.config().workspaceDir || api.dataDir())
     api.route('/owner-policy',async req=>{
@@ -112,7 +120,7 @@ export default {
     const active = () => {if(!pet.room.config().enabled)throw Error('养宠物模块已关闭')}
     const background = async text => {
       active()
-      if (pet.policy().mode==='full' && api.config().subagentBackground !== true) throw Error('后台子智能体开关已关闭')
+      if (pet.policy().mode!=='letter' && api.config().subagentBackground !== true) throw Error('后台子智能体开关已关闭')
       return pet.letter(text,{kind:'system'})
     }
     api.route('/status', () => ({ok:true,...pet.status(),studio:pet.room.config(),location:pet.room.location(),images:pet.room.images(),fields,background:api.config().subagentBackground === true}))
