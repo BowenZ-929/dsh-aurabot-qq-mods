@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { wallTime, parseHm, formatHm, daysBetweenYmd, shiftYmd, inHourWindow, normHour, hoursBetween, routineDayYmd } from '../lib/clock.mjs'
-import { createRealLifeEngine, classifyFood, DREAM_POOL } from '../lib/engine.mjs'
+import { createRealLifeEngine, classifyFood, DREAM_POOL, SLEEP_FORBID_RE, isPureGoodnightAck } from '../lib/engine.mjs'
+import { createOutboundQueue } from '../lib/outbound-queue.mjs'
 import mod from '../index.mjs'
 
 let checkDef = (def, id) => {
@@ -705,10 +706,13 @@ test('v1.2: full-auto mode (free) acts without asking permission, supports self-
     assert.match(freeCtx, /不用请示|不用征求/)
     assert.doesNotMatch(freeCtx, /请示批准|没经主人同意不敢自己先睡/)
 
-    // 仅过 3 分钟（远小于 chatIdleMinutes=15）：全自动模式自动先吃零食再处理如厕/洗澡
+    // 过 3 分钟：全自动模式可先自主吃零食/加餐（不打断聊天），但绝不 3 分钟就偷偷静默切走暂离；满 16 分钟真正停聊后才自动切入暂离
     now += 3 * 60_000
     eng.tick(now)
     assert.ok(eng.state.hunger < 70, `expected free mode auto-snack after 3m, got hunger=${eng.state.hunger}`)
+    assert.equal(eng.state.mode, 'awake', 'must not silently ghost into away after only 3m pause')
+    now += 13 * 60_000
+    eng.tick(now)
     assert.equal(eng.state.mode, 'away')
     eng.finishAwayNow(now + 3 * 60_000)
 
@@ -720,7 +724,7 @@ test('v1.2: full-auto mode (free) acts without asking permission, supports self-
       { isOwner: true, now }
     )
     assert.equal(eng.isLocked('bathroom', now), true)
-    now += 5 * 60_000
+    now += 16 * 60_000
     eng.updateValues({ bladder: 92, showeredToday: true, energy: 80, hunger: 20 }, now)
     eng.tick(now)
     assert.equal(eng.state.mode, 'awake', 'explicit forbid lock must still hold in free mode')
@@ -873,4 +877,426 @@ test('v1.2.1 (Issue #1): wake -> bathroom -> return never reloops into 24h sleep
   eng2.enterSleep({ kind: 'night', now: t2 + 30_000, reason: '手动哄睡' })
   const durH = (eng2.state.sleep.plannedWakeAt - (t2 + 30_000)) / 3_600_000
   assert.ok(durH >= 0.45 && durH <= 1.0, `expected short snooze <= 1h, got ${durH}h`)
+})
+
+test('v1.3.0 (Issue #2): outbound queue preserves rich segments, respects cap/drop mode, logs failures, dedupes voice fallback, and replays FIFO on wake', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rl-outq-'))
+  try {
+    // 1. 单元测试 createOutboundQueue：上限丢最旧记日志 + 持久化 + 语音回退去重 + 闭嘴跳过 + 失败记日志
+    const warns = []
+    const infos = []
+    const qFile = join(dir, 'outbound-queue.json')
+    let now = Date.parse('2026-12-01T16:00:00Z')
+    const q = createOutboundQueue({
+      file: qFile,
+      getMaxItems: () => 3,
+      nowFn: () => now,
+      log: { info: (m) => infos.push(m), warn: (m) => warns.push(m), debug() {} },
+    })
+
+    // 语音 + 2 秒后的同文案文字回退 → 去重只留语音一条
+    q.enqueue({
+      chatId: 'private:100',
+      message: [{ type: 'record', data: { file: 'base64://AAA' } }],
+      note: '[语音·edge] 晚上好呀给你分享一条消息',
+      reason: '睡眠中',
+    })
+    now += 1500
+    const dupRes = q.enqueue({
+      chatId: 'private:100',
+      message: [{ type: 'text', data: { text: '晚上好呀给你分享一条消息' } }],
+      note: '晚上好呀给你分享一条消息',
+      reason: '睡眠中',
+    })
+    assert.equal(dupRes.deduplicated, true)
+    assert.equal(q.count(), 1)
+
+    // 再塞 3 条（包含图文链接/表情段），触发上限=3 丢弃最旧 1 条并记录警告日志
+    const segImgLink = [
+      { type: 'text', data: { text: 'RSS 推送：https://example.com/a' } },
+      { type: 'image', data: { file: 'base64://IMG1' } },
+      { type: 'face', data: { id: '178' } },
+    ]
+    q.enqueue({ chatId: 'private:100', message: segImgLink, note: 'RSS分享', reason: '睡眠中' })
+    q.enqueue({ chatId: 'private:200', message: [{ type: 'text', data: { text: '闭嘴会话消息' } }], note: '闭嘴测试', reason: '睡眠中' })
+    q.enqueue({ chatId: 'private:100', message: [{ type: 'text', data: { text: '第三条：小黑盒分享' } }], note: '小黑盒', reason: '睡眠中' })
+    assert.equal(q.count(), 3)
+    assert.ok(warns.some((w) => /超出上限/.test(w)), 'expected warn log when dropping oldest item')
+
+    // 重载持久化队列：3 条完整恢复，原消息段完整保留
+    const qReloaded = createOutboundQueue({
+      file: qFile,
+      getMaxItems: () => 3,
+      nowFn: () => now,
+      log: { info: (m) => infos.push(m), warn: (m) => warns.push(m), debug() {} },
+    })
+    assert.equal(qReloaded.count(), 3)
+    assert.deepEqual(qReloaded.list()[0].message, segImgLink)
+
+    // 按序补发：第 1 条模拟抛错（记警告不阻断）、第 2 条因闭嘴跳过、第 3 条成功补发
+    const sentItems = []
+    let callIdx = 0
+    const fRes = await qReloaded.flush({
+      canSend: () => true,
+      isMuted: (cid) => cid === 'private:200',
+      delayMs: 0,
+      reason: '自然醒',
+      sendFn: async (item) => {
+        callIdx += 1
+        if (callIdx === 1) throw new Error('gateway timeout')
+        sentItems.push(item)
+        return { message_id: 'ok-1' }
+      },
+    })
+    assert.equal(fRes.failed, 1)
+    assert.equal(fRes.skippedMuted, 1)
+    assert.equal(fRes.sent, 1)
+    assert.equal(qReloaded.count(), 0)
+    assert.equal(sentItems[0].note, '小黑盒')
+    assert.ok(warns.some((w) => /延迟补发失败.*gateway timeout/.test(w)), 'expected failure warn log')
+
+    // 2. 端到端集成测试（index.mjs）：默认 queue 模式在睡眠拦截后入队，醒来后按原顺序补发；切 drop 模式则直接丢弃
+    const modDir = mkdtempSync(join(tmpdir(), 'rl-outmod-'))
+    try {
+      const events = new Map()
+      const routes = new Map()
+      const replayed = []
+      const modWarns = []
+      const settings = { ...mod.defaults, awayOutboundMode: 'queue', outboundQueueMax: 20 }
+      const mockApi = {
+        id: 'real-life',
+        dir: modDir,
+        dataDir: () => modDir,
+        config: () => ({ enabled: true, dryRun: false, ownerQQ: '123456', ownerName: '主人' }),
+        settings: () => settings,
+        saveSettings: (p) => Object.assign(settings, p),
+        isOwner: (uid) => String(uid) === '123456',
+        log: { info() {}, warn: (...a) => modWarns.push(a.join(' ')), error() {}, debug() {} },
+        context: () => () => {},
+        rule: () => () => {},
+        on: (ev, fn) => { events.set(ev, fn); return () => {} },
+        tool: () => () => {},
+        defineTool: (s) => s,
+        command: () => () => {},
+        route: (p, h) => { routes.set(p, h); return () => {} },
+        every: () => () => {},
+        later: () => () => {},
+        onDispose: () => () => {},
+        use: () => null,
+        sendSegments: async (chatId, segs, note) => {
+          // 验证补发走 send 钩子时处于 awake 不会被自己再次拦截
+          const checked = events.get('send')(segs, { chatId, note, force: false })
+          assert.deepEqual(checked, segs)
+          replayed.push({ chatId, segs, note })
+          return { message_id: `m-${replayed.length}` }
+        },
+        core: {
+          mutes: { muted: () => false },
+          hub: { turnSendersAllOwner: () => true, pushToSession: async () => {} },
+          http: { body: async (req) => req.body || {} },
+        },
+      }
+
+      const exported = mod.setup(mockApi)
+      exported.applyScenario('deep-sleep')
+      assert.equal(exported.snapshot().mode, 'asleep')
+
+      // 睡眠期间拦下 2 条不同形态的主动外发（图文链接 + 表情文本），均返回 null 且进入队列
+      const msg1 = [{ type: 'text', data: { text: '第一条：B站分享 https://b23.tv/demo' } }, { type: 'image', data: { file: 'base64://PIC' } }]
+      const msg2 = [{ type: 'face', data: { id: '66' } }, { type: 'text', data: { text: '第二条：目的引擎搭话' } }]
+      assert.equal(events.get('send')(msg1, { chatId: 'private:123456', note: 'B站分享', force: false }), null)
+      assert.equal(events.get('send')(msg2, { chatId: 'private:123456', note: '目的引擎', force: false }), null)
+      assert.equal(exported.outboundQueueCount(), 2)
+      assert.equal(exported.snapshot().outboundQueueCount, 2)
+
+      // 切换到 drop 模式：新拦下的消息直接丢弃，不增加队列长度
+      settings.awayOutboundMode = 'drop'
+      assert.equal(
+        events.get('send')([{ type: 'text', data: { text: '丢弃模式测试' } }], { chatId: 'private:123456', note: '测试丢弃', force: false }),
+        null
+      )
+      assert.equal(exported.outboundQueueCount(), 2)
+
+      // 叫醒结算：之前排队的 2 条按原顺序完整补发，保留所有消息段
+      const settleRes = await exported.settleNow({ outboundDelayMs: 0 })
+      assert.equal(settleRes.outboundFlushed, 2)
+      assert.equal(exported.outboundQueueCount(), 0)
+      assert.equal(replayed.length, 2)
+      assert.deepEqual(replayed[0].segs, msg1)
+      assert.match(replayed[0].note, /延迟补发.*B站分享/)
+      assert.deepEqual(replayed[1].segs, msg2)
+      assert.match(replayed[1].note, /延迟补发.*目的引擎/)
+
+      // 面板清理接口测试
+      settings.awayOutboundMode = 'queue'
+      exported.applyScenario('pee')
+      events.get('send')([{ type: 'text', data: { text: '待清空' } }], { chatId: 'private:123456', note: '清空测试', force: false })
+      assert.equal(exported.outboundQueueCount(), 1)
+      const clearRes = await routes.get('/outbound/clear')({ headers: {} })
+      assert.equal(clearRes.cleared, 1)
+      assert.equal(exported.outboundQueueCount(), 0)
+      assert.equal(modWarns.length, 0)
+    } finally {
+      rmSync(modDir, { recursive: true, force: true })
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v1.4.0: independent energy toggle, configurable natural/chat drain rates, sub-module isolation, and no premature 9h sleep cue', async () => {
+  // 1. 单独关闭精力条（energyEnabled: false）但保留 05:00~14:00 定时睡眠：
+  //    聊天和经过数小时均不掉精力，即使把 energy 改成 5 也不提前困极入睡，且私聊/群聊不注入困倦提示；到 05:25 照常按作息表入睡！
+  let now = Date.parse('2026-12-03T17:00:00Z') // 2026-12-04 01:00 CST
+  const engNoEnergy = createRealLifeEngine({
+    getSettings: () => ({
+      sleepEnabled: true,
+      energyEnabled: false,
+      sleepAt: '05:00',
+      wakeAt: '14:00',
+      autonomyMode: 'free',
+      dietEnabled: true,
+      groupEnabled: true,
+    }),
+    nowFn: () => now,
+    rngFn: () => 0.4,
+  })
+  engNoEnergy.updateValues({ energy: 5, hunger: 20, bladder: 20, showeredToday: true, poopedToday: true }, now)
+  engNoEnergy.onIncomingMessage(
+    { kind: 'private', chatId: 'private:100', userId: '100', nickname: '主人', text: '聊会儿天' },
+    { isOwner: true, now }
+  )
+  assert.equal(engNoEnergy.state.energy, 5, 'chat must not drain energy when energyEnabled=false')
+
+  now += 2 * 3_600_000 // 03:00 CST（仍未到 05:00）
+  engNoEnergy.tick(now)
+  assert.equal(engNoEnergy.state.energy, 5, 'tick must not drain energy when energyEnabled=false')
+  assert.equal(engNoEnergy.state.mode, 'awake', 'must not trigger exhausted sleep when energyEnabled=false')
+  const ownerCtxOff = engNoEnergy.buildContext({ chat: { chatId: 'private:100', kind: 'private' }, isOwner: true, now })
+  assert.doesNotMatch(ownerCtxOff, /困得快睁不开眼|开始犯困|小睡/)
+  const groupCtxOff = engNoEnergy.buildContext({ chat: { chatId: 'group:200', kind: 'group' }, isOwner: false, now })
+  assert.doesNotMatch(groupCtxOff, /很困很累|精力/)
+
+  // 到 05:25 CST：虽然精力条关了，定时作息睡眠依然准点生效！
+  now = Date.parse('2026-12-03T21:25:00Z') // 2026-12-04 05:25 CST
+  engNoEnergy.state.lastTickAt = now - 30_000
+  engNoEnergy.tick(now)
+  assert.equal(engNoEnergy.state.mode, 'asleep', 'scheduled sleep must still work when energyEnabled=false')
+
+  // 2. 自定义自然消耗与私聊消耗速率（可设 0 完全不掉，也可自定义数值）
+  let tRate = Date.parse('2026-12-03T10:00:00Z') // 18:00 CST
+  const rateCfg = {
+    dietEnabled: true,
+    autoMeal: false,
+    hungerDrainPerHour: 0,
+    chatHungerCost: 0,
+    sleepEnabled: true,
+    energyEnabled: true,
+    energyDrainPerHour: 2.0,
+    chatEnergyCost: 0.5,
+    bathroomEnabled: true,
+    bladderRatePerHour: 0,
+  }
+  const engRate = createRealLifeEngine({ getSettings: () => rateCfg, nowFn: () => tRate })
+  engRate.updateValues({ hunger: 25, energy: 80, bladder: 30, showeredToday: true, poopedToday: true }, tRate)
+  engRate.onIncomingMessage(
+    { kind: 'private', chatId: 'private:100', userId: '100', nickname: '主人', text: '测试一条超长私聊消息看看会不会因为长度而额外扣饥饿度呢哈哈哈哈' },
+    { isOwner: true, now: tRate }
+  )
+  assert.equal(engRate.state.hunger, 25, 'chatHungerCost=0 should not increase hunger')
+  assert.equal(engRate.state.energy, 79.5, 'chatEnergyCost=0.5 should subtract 0.5 energy')
+  tRate += 2 * 3_600_000
+  engRate.tick(tRate)
+  assert.equal(engRate.state.hunger, 25, 'hungerDrainPerHour=0 should not increase hunger')
+  assert.equal(engRate.state.bladder, 30, 'bladderRatePerHour=0 should not increase bladder')
+  assert.ok(Math.abs(engRate.state.energy - 75.5) < 0.2, `expected ~75.5 energy after 2h at 2.0/h, got ${engRate.state.energy}`)
+
+  // 3. 开启精力条 + 全自动模式，凌晨 01:40（离 05:00 入睡 > 2h）精力掉到 15：只建议 nap 小睡 35 分钟，绝不诱导调用 sleep 睡整觉！
+  const t0140 = Date.parse('2026-12-03T17:40:00Z') // 2026-12-04 01:40 CST
+  const engNapCue = createRealLifeEngine({
+    getSettings: () => ({ sleepEnabled: true, energyEnabled: true, sleepAt: '05:00', wakeAt: '14:00', autonomyMode: 'free' }),
+    nowFn: () => t0140,
+  })
+  engNapCue.updateValues({ energy: 15 }, t0140)
+  const cueFar = engNapCue.buildContext({ chat: { chatId: 'private:100', kind: 'private' }, isOwner: true, now: t0140 })
+  assert.match(cueFar, /activity="nap"/)
+  assert.match(cueFar, /不要直接调用 sleep/)
+
+  // 4. 模块层规则/状态工具/常规工具完整隔离：关闭 diet/bathroom/shower/period/energy 时，规则与状态工具同步隐藏对应内容
+  const dir = mkdtempSync(join(tmpdir(), 'rl-iso-'))
+  try {
+    let ruleFn = null
+    let toolBuilder = null
+    const settings = {
+      ...mod.defaults,
+      dietEnabled: false,
+      bathroomEnabled: false,
+      showerEnabled: false,
+      periodEnabled: false,
+      sleepEnabled: true,
+      energyEnabled: false,
+    }
+    const mockApi = {
+      id: 'real-life',
+      dir,
+      dataDir: () => dir,
+      config: () => ({ enabled: true, dryRun: false, ownerQQ: '123456', ownerName: '主人' }),
+      settings: () => settings,
+      saveSettings: (p) => Object.assign(settings, p),
+      isOwner: (uid) => String(uid) === '123456',
+      log: { info() {}, warn() {}, error() {}, debug() {} },
+      context: () => () => {},
+      rule: (fn) => { ruleFn = fn; return () => {} },
+      on: () => () => {},
+      tool: (b) => { toolBuilder = b; return () => {} },
+      defineTool: (s) => s,
+      command: () => () => {},
+      route: () => () => {},
+      every: () => () => {},
+      later: () => () => {},
+      onDispose: () => () => {},
+      use: () => null,
+      core: {
+        mutes: { muted: () => false },
+        hub: { turnSendersAllOwner: () => true, pushToSession: async () => {} },
+      },
+    }
+    mod.setup(mockApi)
+    const rulesText = (Array.isArray(ruleFn('private')) ? ruleFn('private') : [ruleFn('private')]).join('\n')
+    assert.match(rulesText, /按作息睡眠与做梦/)
+    assert.doesNotMatch(rulesText, /三餐饥饿|生理周期|去洗手间|洗澡吹头发/)
+
+    const tools = toolBuilder({ chat: { chatId: 'private:123456', kind: 'private' }, level: 'full', sessionId: 's1' })
+    const statusRes = await tools.find((t) => t.name === 'real_life_status').execute({})
+    assert.doesNotMatch(statusRes.message, /饥饿与配额|精力 |尿意\/膀胱|生理周期：/)
+    const eatBlocked = await tools.find((t) => t.name === 'real_life_routine').execute({ action: 'go', activity: 'eat' })
+    assert.equal(eatBlocked.ok, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v1.4.1: sleepGoodnight proactive farewell & 5-minute zero-miss owner retention right after goodnight', async () => {
+  // 1. 挽留/禁睡正则 & 纯晚安道别判定（防止误伤「别睡太晚/别睡着凉」）
+  assert.equal(SLEEP_FORBID_RE.test('别睡！再陪我聊会儿'), true)
+  assert.equal(SLEEP_FORBID_RE.test('先别睡'), true)
+  assert.equal(SLEEP_FORBID_RE.test('不准睡了'), true)
+  assert.equal(SLEEP_FORBID_RE.test('晚点再睡嘛'), true)
+  assert.equal(SLEEP_FORBID_RE.test('别睡太晚哦'), false)
+  assert.equal(SLEEP_FORBID_RE.test('盖好被子别睡着凉了'), false)
+  assert.equal(isPureGoodnightAck('晚安～好梦❤️'), true)
+  assert.equal(isPureGoodnightAck('嗯嗯，快去睡吧'), true)
+  assert.equal(isPureGoodnightAck('等等，刚忘跟你说一件事'), false)
+  assert.equal(isPureGoodnightAck('别睡'), false)
+
+  // 2. free 模式 + sleepGoodnight: 'always'，到 05:25 停聊满 3 分钟会先发出 sleep-goodnight 而不是静默失联
+  let now = Date.parse('2026-12-03T21:20:00Z') // 2026-12-04 05:20 CST
+  const eng = createRealLifeEngine({
+    getSettings: () => ({
+      autonomyMode: 'free',
+      chatIdleMinutes: 15,
+      sleepEnabled: true,
+      sleepAt: '05:00',
+      wakeAt: '14:00',
+      sleepGoodnight: 'always',
+      showerEnabled: false,
+      bathroomEnabled: false,
+      dietEnabled: false,
+    }),
+    nowFn: () => now,
+    rngFn: () => 0.99, // 即使随机数极高（常规浅睡叫不醒），5 分钟内挽留也必须 100% 留住！
+  })
+  eng.onIncomingMessage(
+    { kind: 'private', chatId: 'private:100', userId: '100', nickname: '主人', text: '刚才说到哪啦' },
+    { isOwner: true, now }
+  )
+  // 过 4 分钟：发出 sleep-goodnight + 挂起 pendingSleep（不静默直接 asleep）
+  now += 4 * 60_000
+  const tGn = eng.tick(now)
+  assert.equal(eng.state.mode, 'awake')
+  assert.ok(eng.state.pendingSleep)
+  assert.ok(tGn.actions.some((a) => a.type === 'sleep-goodnight'))
+
+  // 模拟她发完晚安正式切入 asleep
+  eng.activatePendingSleep(now + 10_000)
+  assert.equal(eng.state.mode, 'asleep')
+
+  // 情况 A：20 秒后主人回「晚安，好梦～」→ 纯道别词，保持安心入睡不被打扰
+  const ackRes = eng.onIncomingMessage(
+    { kind: 'private', chatId: 'private:100', userId: '100', nickname: '主人', text: '晚安，好梦～' },
+    { isOwner: true, now: now + 30_000 }
+  )
+  assert.equal(ackRes.intercepted, true)
+  assert.equal(eng.state.mode, 'asleep')
+
+  // 情况 B：1 分钟后主人突然发一条未硬编码的口语「等等，刚忘跟你说一件事！」→ 5 分钟内非道别词 100% 留住不迷糊！
+  const catchRes = eng.onIncomingMessage(
+    { kind: 'private', chatId: 'private:100', userId: '100', nickname: '主人', text: '等等，刚忘跟你说一件事！' },
+    { isOwner: true, now: now + 70_000 }
+  )
+  assert.equal(catchRes.intercepted, false)
+  assert.equal(catchRes.woken, true)
+  assert.equal(catchRes.retained, true)
+  assert.equal(eng.state.mode, 'awake')
+  assert.equal(eng.state.groggyUntil, 0)
+  const catchCtx = eng.buildContext({ chat: { chatId: 'private:100', kind: 'private' }, isOwner: true, now: now + 70_000 })
+  assert.match(catchCtx, /睡前被叫住/)
+
+  // 情况 C：再次入睡后 20 秒主人说「别睡！再陪我聊会儿」→ 100% 取消入睡 + 自动上 sleep 锁 + 上下文提示被挽留
+  eng.enterSleep({ kind: 'night', now: now + 120_000, reason: '到点睡觉' })
+  const retainRes = eng.onIncomingMessage(
+    { kind: 'private', chatId: 'private:100', userId: '100', nickname: '主人', text: '别睡！再陪我聊会儿' },
+    { isOwner: true, now: now + 140_000 }
+  )
+  assert.equal(retainRes.intercepted, false)
+  assert.equal(retainRes.retained, true)
+  assert.equal(eng.state.mode, 'awake')
+  assert.equal(eng.isLocked('sleep', now + 140_000), true)
+  const retainCtx = eng.buildContext({ chat: { chatId: 'private:100', kind: 'private' }, isOwner: true, now: now + 140_000 })
+  assert.match(retainCtx, /睡前被挽留/)
+
+  // 3. 模块层 handleEngineActions 处理 sleep-goodnight：向主人私聊推晚安提醒，且在闭嘴时自动降级静默入睡
+  const dir = mkdtempSync(join(tmpdir(), 'rl-gn-'))
+  try {
+    const pushed = []
+    let isMutedFlag = false
+    const mockApi = {
+      id: 'real-life',
+      dir,
+      dataDir: () => dir,
+      config: () => ({ enabled: true, dryRun: false, ownerQQ: '123456', ownerName: '主人' }),
+      settings: () => ({ ...mod.defaults, sleepGoodnight: 'always' }),
+      saveSettings: () => {},
+      isOwner: (uid) => String(uid) === '123456',
+      log: { info() {}, warn() {}, error() {}, debug() {} },
+      context: () => () => {},
+      rule: () => () => {},
+      on: () => () => {},
+      tool: () => () => {},
+      defineTool: (s) => s,
+      command: () => () => {},
+      route: () => () => {},
+      every: () => () => {},
+      later: () => () => {},
+      onDispose: () => () => {},
+      use: () => null,
+      core: {
+        mutes: { muted: () => isMutedFlag },
+        hub: {
+          turnSendersAllOwner: () => true,
+          pushToSession: async (chat, content) => { pushed.push({ chat, text: content[0].text }) },
+        },
+      },
+    }
+    const exported = mod.setup(mockApi)
+    await exported.handleEngineActions([{ type: 'sleep-goodnight', reason: '到点睡觉' }], { ignoreStartupGrace: true })
+    assert.equal(pushed.length, 1)
+    assert.match(pushed[0].text, /道一声晚安/)
+
+    isMutedFlag = true
+    await exported.handleEngineActions([{ type: 'sleep-goodnight', reason: '到点睡觉' }], { ignoreStartupGrace: true })
+    assert.equal(pushed.length, 1, 'muted owner should not receive proactive goodnight')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
